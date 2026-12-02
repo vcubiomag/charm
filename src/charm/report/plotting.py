@@ -1,17 +1,14 @@
 import os
 
 import matplotlib as mpl
-import matplotlib.cm
 import nibabel as nib
 import numpy as np
 from scipy import ndimage
-from scipy.ndimage import binary_erosion
 
 from charm.report import brainsprite_helper
+from charm.resources import templates
 from charm.utils import nifti
-
-se = ndimage.generate_binary_structure(3, 1)
-
+from charm.utils.morphology import erode_cross
 
 cmaplist_final = [
     (0, 0, 0, 0),
@@ -43,53 +40,42 @@ cmap_affine = mpl.colors.LinearSegmentedColormap.from_list("template", cmaplist_
 
 
 def _registration_overlay(T2):
-    T2_data = nifti.load(T2)
-    bufferT2 = T2_data.get_fdata()
-    bufferT2 = (bufferT2 - np.min(bufferT2)) / (np.max(bufferT2) - np.min(bufferT2))
-    d = (
-        ndimage.sobel(bufferT2, axis=0, mode="constant") ** 2
-        + ndimage.sobel(bufferT2, axis=1, mode="constant") ** 2
-        + ndimage.sobel(bufferT2, axis=2, mode="constant") ** 2
-    )
-    d = np.sqrt(d)
-    p95 = np.percentile(d, 95)
-    d[d > p95] = p95
-    d /= d.max()
+    image = nifti.load(T2)
+    data = image.get_fdata()
+    data = (data - np.min(data)) / np.ptp(data)
+    edges = ndimage.generic_gradient_magnitude(data, ndimage.sobel, mode="constant")
+    edges = np.minimum(edges, np.percentile(edges, 95))
+    edges /= edges.max()
     # Keep only the strongest edges: map 0.7 to 0 and the max of 1 to 0.9.
-    d = 3 * (d - 0.7)
-    d[d < 0] = np.nan
-
-    return nib.Nifti1Image(np.squeeze(d), T2_data.affine)
+    edges = 3 * (edges - 0.7)
+    edges[edges < 0] = np.nan
+    return nib.Nifti1Image(np.squeeze(edges), image.affine)
 
 
 def _final_overlay(labeling, labels=(1, 2, 3, 6, 9, 8, 7, 5), medfilter_size=None):
-    tissues_data = nifti.load(labeling)
-    tissues_buffer = np.round(np.squeeze(tissues_data.get_fdata()))
+    """The outline of each label, drawn in order so that the first ones are on top."""
+    tissues = nifti.load(labeling)
+    tissues_buffer = np.round(np.squeeze(tissues.get_fdata()))
     if medfilter_size is not None:
         tissues_buffer = ndimage.median_filter(tissues_buffer, size=medfilter_size)
-    # All False.
-    tissue_mask = tissues_buffer == -1000
+    tissue_mask = np.zeros(tissues_buffer.shape, dtype=bool)
     label_buffer = np.zeros_like(tissues_buffer)
     for label in labels:
-        tissue_mask = tissue_mask | (tissues_buffer == label)
-        ero = binary_erosion(np.squeeze(tissue_mask), se, 1)
-        label_buffer[(tissue_mask & ~ero & ~(label_buffer > 0))] = label
+        tissue_mask |= tissues_buffer == label
+        label_buffer[tissue_mask & ~erode_cross(tissue_mask) & (label_buffer == 0)] = label
 
-    return nib.Nifti1Image(np.uint16(np.squeeze(label_buffer)), tissues_data.affine)
+    return nib.Nifti1Image(np.uint16(label_buffer), tissues.affine)
 
 
 def _cap_intensities(im):
-    im_data = nifti.load(im)
-    im_buffer = im_data.get_fdata()
-    p_up = np.percentile(im_buffer, 99)
-    im_buffer[im_buffer > p_up] = p_up
-    p_down = np.percentile(im_buffer, 1)
-    im_buffer[im_buffer < p_down] = p_down
-    capped_buffer = (im_buffer - np.min(im_buffer)) / (np.max(im_buffer) - np.min(im_buffer))
-    return nib.Nifti1Image(np.squeeze(capped_buffer), im_data.affine)
+    image = nifti.load(im)
+    data = image.get_fdata()
+    data = np.clip(data, *np.percentile(data, [1, 99]))
+    return nib.Nifti1Image(np.squeeze((data - np.min(data)) / np.ptp(data)), image.affine)
 
 
-def write(sub_files, templates):
+def viewer(sub_files, page):
+    """Fill page with a viewer of the scans and labels of the subject."""
     names = []
     imgs = []
     cmaps = []
@@ -97,17 +83,17 @@ def write(sub_files, templates):
     select = [0, 0]
     if os.path.exists(sub_files.reference_volume):
         imgs.append(_cap_intensities(sub_files.reference_volume))
-        cmaps.append(matplotlib.cm.gray)
+        cmaps.append(mpl.colormaps["gray"])
         interpolation_order.append(1)
         names.append("Reference volume (T1)")
 
     if os.path.exists(sub_files.T2_reg):
         imgs.append(_cap_intensities(sub_files.T2_reg))
-        cmaps.append(matplotlib.cm.gray)
+        cmaps.append(mpl.colormaps["gray"])
         interpolation_order.append(1)
         names.append("T2 volume")
         imgs.append(_registration_overlay(sub_files.T2_reg))
-        cmaps.append(matplotlib.cm.inferno)
+        cmaps.append(mpl.colormaps["inferno"])
         interpolation_order.append(1)
         names.append("T2 registration overlay")
         select[1] = len(imgs) - 1
@@ -125,12 +111,12 @@ def write(sub_files, templates):
         interpolation_order.append(0)
         names.append("Tissue labels")
         select[1] = len(imgs) - 1
-    brainsprite_helper.write_viewer(
+
+    return brainsprite_helper.viewer_html(
         imgs,
         cmaps,
         interpolation_order,
-        sub_files.summary_report,
-        sub_files.summary_report,
+        page,
         templates.jquery,
         templates.brainsprite,
         names=names,

@@ -117,22 +117,11 @@ class SubjectFiles:
 
         self.hemispheres = HEMISPHERES
 
-        self._standard_surfaces = ("central", "pial", "white", "sphere", "sphere.reg")
-        self.surfaces = {s: {h: self.get_surface(h, s) for h in self.hemispheres} for s in self._standard_surfaces}
-
         self.eeg_cap_folder = os.path.join(self.subpath, "eeg_positions")
 
-    def get_surface_from_element_tag(self, element_tag, subsampling=None) -> Path:
-        subsampling = self._parse_subsampling(subsampling)
-        return Path(self.surface_folder) / subsampling / ELEMENT_TAG_TO_SURFACE_FILE_NAME[element_tag]
+    def get_surface_from_element_tag(self, element_tag) -> Path:
+        return Path(self.surface_folder) / ELEMENT_TAG_TO_SURFACE_FILE_NAME[element_tag]
 
-    def get_surface(self, hemi, surface, subsampling=None) -> Path:
+    def get_surface(self, hemi, surface) -> Path:
         """Path of a surface file, e.g. central, pial, sphere or sphere.reg."""
-        if surface == "sphere_reg":
-            surface = "sphere.reg"  # backwards compatibility
-        subsampling = self._parse_subsampling(subsampling)
-        return Path(self.surface_folder) / subsampling / f"{hemi}.{surface}.gii"
-
-    @staticmethod
-    def _parse_subsampling(subsampling: None | int) -> str:
-        return str(subsampling) if subsampling else ""
+        return Path(self.surface_folder) / f"{hemi}.{surface}.gii"

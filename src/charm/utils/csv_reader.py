@@ -1,3 +1,4 @@
+import contextlib
 import csv
 import os
 import warnings
@@ -35,59 +36,49 @@ def read_csv_positions(fn):
         Any information in the header
 
     """
-    with open(os.path.expanduser(fn), "r") as f:
-        reader = csv.reader(f)
-        rows = [row for row in reader]
+    with open(os.path.expanduser(fn), newline="") as f:
+        rows = list(csv.reader(f))
 
-    if len(rows[-1]) < 3:
-        raise OSError("CSV file must have at least 4 rows")
+    if len(rows[-1]) < 4:
+        raise ValueError("Each row of the CSV file needs a type and three coordinates")
 
-    coordinates = []
     try:
         float(rows[0][1])
         header = []
-        start = 0
     except ValueError:
-        header = rows[0]
-        start = 1
+        header = rows.pop(0)
 
-    rows = rows[start:]
-    type_ = [r[0] for r in rows]
-
+    type_ = []
     extra = []
     name = []
     extra_cols = []
-    type_filtered = []
-    rows_filtered = []
-
-    for t, r, i in zip(type_, rows, range(len(type_))):
+    kept_rows = []
+    for r in rows:
+        t = r[0]
         if t == "Fiducial" or len(r) == 4:
-            name += [r[4] if len(r) >= 5 else None]
-            extra_cols += [r[5:] if len(r) > 5 else None]
-            extra += [None]
-            type_filtered.append(t)
-            rows_filtered.append(r)
-        elif t in ["Electrode", "ReferenceElectrode"]:
-            try:
-                extra_ = np.array(r[4:7], float)
-                assert len(extra_) == 3
-                extra += [extra_]
-                name += [r[7] if len(r) >= 8 else None]
-                extra_cols += [r[8:] if len(r) > 8 else None]
-            except (ValueError, AssertionError):
-                extra += [None]
-                name += [r[4] if len(r) >= 5 else None]
-                extra_cols += [r[5:] if len(r) > 5 else None]
-            type_filtered.append(t)
-            rows_filtered.append(r)
+            name.append(r[4] if len(r) >= 5 else None)
+            extra_cols.append(r[5:] if len(r) > 5 else None)
+            extra.append(None)
+        elif t in ("Electrode", "ReferenceElectrode"):
+            axis_point = None
+            if len(r) >= 7:
+                with contextlib.suppress(ValueError):
+                    axis_point = np.array(r[4:7], float)
+            extra.append(axis_point)
+            # Without an axis point, the name follows the coordinates
+            offset = 4 if axis_point is None else 7
+            name.append(r[offset] if len(r) > offset else None)
+            extra_cols.append(r[offset + 1 :] if len(r) > offset + 1 else None)
         else:
-            warnings.warn(f"Unrecognized column type: {t}")
-    type_ = type_filtered
-    rows = rows_filtered
+            warnings.warn(f"Unrecognized column type: {t}", stacklevel=2)
+            continue
+        type_.append(t)
+        kept_rows.append(r)
+
     try:
-        coordinates = np.array([[float(d) for d in r[1:4]] for r in rows], dtype=float)
+        coordinates = np.array([r[1:4] for r in kept_rows], dtype=float)
     except ValueError as e:
-        raise OSError("Could not read coordinates from CSV file") from e
+        raise ValueError("Could not read coordinates from CSV file") from e
 
     return type_, coordinates, extra, name, extra_cols, header
 
@@ -115,25 +106,14 @@ def write_csv_positions(filename, types, coordinates, name, extra=None, extra_co
 
     """
     n = len(types)
-
-    coordinates = coordinates.tolist()
-
-    name = [[n] if n else [] for n in name]
-
     if extra is None:
         extra = [None] * n
-    extra = [[] if e is None else e.tolist() for e in extra]
-
-    if extra_cols is None or len(extra_cols) == 0:
+    if not extra_cols:
         extra_cols = [None] * n
-    extra_cols = [e_c or [] for e_c in extra_cols]
-
-    if header is None:
-        header = []
 
     with open(filename, "w", newline="") as f:
         writer = csv.writer(f)
-        if header != []:
+        if header:
             writer.writerow(header)
-        for t, c, e, n, e_c in zip(types, coordinates, extra, name, extra_cols):
-            writer.writerow([t] + c + e + n + e_c)
+        for t, c, e, nm, e_c in zip(types, coordinates.tolist(), extra, name, extra_cols, strict=True):
+            writer.writerow([t, *c, *([] if e is None else e.tolist()), *([nm] if nm else []), *(e_c or [])])

@@ -1,7 +1,7 @@
 import numpy as np
 
 from charm.logging import logger
-from charm.mesh.msh import Elements, Msh, Nodes
+from charm.mesh import cgal
 
 
 def segment_triangle_intersect(vertices, faces, segment_start, segment_end):
@@ -25,28 +25,20 @@ def segment_triangle_intersect(vertices, faces, segment_start, segment_end):
     positions: ndarray
         Nx3 array of floats with the position of the intersections
     """
-    m = Msh(nodes=Nodes(vertices), elements=Elements(faces + 1))
-    indices_pairs, positions = m.intersect_segment(segment_start, segment_end)
-    # Msh elements are 1-indexed.
-    indices_pairs[:, 1] -= 1
-    return indices_pairs, positions
+    return cgal.segment_triangle_intersection(vertices, faces, segment_start, segment_end)
 
 
 def _rasterize_surface(vertices, faces, affine, shape, axis="z"):
     inv_affine = np.linalg.inv(affine)
     vertices_trafo = inv_affine[:3, :3].dot(vertices.T).T + inv_affine[:3, 3].T
 
-    # Permute the axes so the rays run along the last one.
-    if axis == "z":
-        out_shape = shape
-    elif axis == "y":
-        vertices_trafo = vertices_trafo[:, [0, 2, 1]]
-        out_shape = np.array(shape, dtype=int)[[0, 2, 1]]
-    elif axis == "x":
-        vertices_trafo = vertices_trafo[:, [2, 1, 0]]
-        out_shape = np.array(shape, dtype=int)[[2, 1, 0]]
-    else:
+    # Permute the axes so the rays run along the last one. Each permutation is its own inverse.
+    permutations = {"x": [2, 1, 0], "y": [0, 2, 1], "z": [0, 1, 2]}
+    if axis not in permutations:
         raise ValueError('"axis" should be x, y, or z')
+    permutation = permutations[axis]
+    vertices_trafo = vertices_trafo[:, permutation]
+    out_shape = np.array(shape, dtype=int)[permutation]
 
     grid_points = np.array(np.meshgrid(*[np.arange(n) for n in out_shape[:2]], indexing="ij")).reshape((2, -1)).T
     grid_points_near = np.hstack([grid_points, np.zeros((len(grid_points), 1))])
@@ -68,7 +60,7 @@ def _rasterize_surface(vertices, faces, affine, shape, axis="z"):
     order = np.lexsort((inter_z, pairs[:, 0]))
     lines = pairs[order, 0]
     inter_z = inter_z[order]
-    _lines_intersecting, first, counts = np.unique(lines, return_index=True, return_counts=True)
+    _, first, counts = np.unique(lines, return_index=True, return_counts=True)
     if np.any(counts % 2 == 1):
         logger.warning("Found an odd number of crossings! This could be an open surface or a self-intersection")
     position = np.arange(len(lines)) - np.repeat(first, counts)
@@ -81,15 +73,7 @@ def _rasterize_surface(vertices, faces, affine, shape, axis="z"):
     np.add.at(mask, (x, y, inter_z[enters]), 1)
     np.subtract.at(mask, (x, y, inter_z[np.flatnonzero(enters) + 1]), 1)
     mask = np.cumsum(mask, axis=2, dtype=np.int8)[:, :, :-1] > 0
-
-    if axis == "z":
-        pass
-    elif axis == "y":
-        mask = np.swapaxes(mask, 2, 1)
-    elif axis == "x":
-        mask = np.swapaxes(mask, 2, 0)
-
-    return mask
+    return mask.transpose(permutation)
 
 
 def mask_from_surface(vertices, faces, affine, shape):
@@ -111,14 +95,11 @@ def mask_from_surface(vertices, faces, affine, shape):
     mask : ndarray of shape 'shape'
     """
 
-    masks = []
-
     if len(vertices) == 0 or len(faces) == 0:
-        logger.warning("Surface if empty! Return empty volume")
+        logger.warning("The surface is empty, so is the mask")
         return np.zeros(shape, dtype=bool)
 
-    for axis in ["x", "y", "z"]:
-        masks.append(_rasterize_surface(vertices, faces, affine, shape, axis=axis))
+    masks = [_rasterize_surface(vertices, faces, affine, shape, axis=axis) for axis in "xyz"]
 
     # Rasterize along all three axes and keep voxels found by at least two, which
     # suppresses spurious voxels caused by bad topology.

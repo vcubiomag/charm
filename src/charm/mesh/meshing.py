@@ -18,12 +18,13 @@ from charm.mesh.msh import (
     Elements,
     Msh,
     Nodes,
-    _node_to_elements,
     element_grid_coordinates,
+    node_adjacency,
+    node_to_elements,
 )
 from charm.utils import nifti, transformations
 from charm.utils._thickness import calc_thickness
-from charm.utils.morphology import dilate, dilate_cross, erosion
+from charm.utils.morphology import dilate_cross, dilate_cube
 from charm.utils.timing import format_time
 from charm.utils.transformations import get_vox_size
 
@@ -75,42 +76,26 @@ def _mesh_image(
         fn_image = os.path.join(tmpdir, "image.inr")
         fn_mesh = os.path.join(tmpdir, "mesh.mesh")
         _write_inr(image, voxel_dims, fn_image)
-        if type(cell_size) is np.ndarray:
-            ret = cgal.mesh_image_sizing_field(
-                fn_image,
-                fn_mesh,
-                facet_angle,
-                facet_size,
-                facet_distance,
-                cell_radius_edge_ratio,
-                cell_size,
-                do_perturb,
-                do_exude,
-                do_lloyd,
-            )
-        else:
-            ret = cgal.mesh_image(
-                fn_image,
-                fn_mesh,
-                facet_angle,
-                facet_size,
-                facet_distance,
-                cell_radius_edge_ratio,
-                cell_size,
-                do_perturb,
-                do_exude,
-                do_lloyd,
-            )
-
+        mesher = cgal.mesh_image_sizing_field if isinstance(cell_size, np.ndarray) else cgal.mesh_image
+        ret = mesher(
+            fn_image,
+            fn_mesh,
+            facet_angle,
+            facet_size,
+            facet_distance,
+            cell_radius_edge_ratio,
+            cell_size,
+            do_perturb,
+            do_exude,
+            do_lloyd,
+        )
         if ret != 0:
             raise MeshingError("There was an error while meshing the image")
 
         mesh = read_medit(fn_mesh)
     # In concurrent meshing there might be some spurious nodes
     used_nodes = np.unique(mesh.elm[:])[1:]
-    mesh = mesh.crop_mesh(nodes=used_nodes)
-
-    return mesh
+    return mesh.crop_mesh(nodes=used_nodes)
 
 
 def _decompose_affine(affine):
@@ -208,21 +193,15 @@ def image2mesh(
     if cell_size is None:
         cell_size = min(voxel_dims)
 
-    if type(cell_size) is np.ndarray or type(facet_size) is np.ndarray or type(facet_distance) is np.ndarray:
-        if type(cell_size) is np.ndarray:
-            assert cell_size.shape == image.shape
-        else:
-            cell_size = cell_size * np.ones_like(image, dtype=np.float32, order="F")
-
-        if type(facet_size) is np.ndarray:
-            assert facet_size.shape == facet_size.shape
-        else:
-            facet_size = facet_size * np.ones_like(image, dtype=np.float32, order="F")
-
-        if type(facet_distance) is np.ndarray:
-            assert facet_distance.shape == facet_distance.shape
-        else:
-            facet_distance = facet_distance * np.ones_like(image, dtype=np.float32, order="F")
+    sizes = (cell_size, facet_size, facet_distance)
+    if any(isinstance(size, np.ndarray) for size in sizes):
+        for size in sizes:
+            if isinstance(size, np.ndarray) and size.shape != image.shape:
+                raise ValueError(f"A sizing field has shape {size.shape}, but the image has shape {image.shape}")
+        cell_size, facet_size, facet_distance = (
+            size if isinstance(size, np.ndarray) else np.full(image.shape, size, dtype=np.float32, order="F")
+            for size in sizes
+        )
 
     mesh = _mesh_image(
         image,
@@ -263,29 +242,6 @@ def _sizing_field_from_thickness(label, thickness, elem_sizes):
         idx = label == int(tissue)
         field[idx] = np.clip(slope * thickness[idx], *ranges)
     return field
-
-
-def _get_connectivity_matrix(faces, nr_nodes=None):
-    """Connectivity matrix of the surface nodes of the triangles
-
-    Parameters
-    ----------
-    faces:
-        n_facesx3 ndarray of triangle nodes
-    nr_nodes:
-        total number of nodes (set to np.max(faces)+1 if left empty)
-
-    Returns
-    -------
-    boolean csr sparse matrix (nr_nodes x nr_nodes)
-    """
-    if nr_nodes is None:
-        nr_nodes = np.max(faces) + 1
-    rows = faces[:, [0, 0, 1, 1, 2, 2]].ravel()
-    columns = faces[:, [1, 2, 0, 2, 0, 1]].ravel()
-    C = scipy.sparse.csr_matrix((np.ones(rows.size, dtype=bool), (rows, columns)), shape=(nr_nodes, nr_nodes))
-    C.sum_duplicates()
-    return C
 
 
 def _row_modes(rows):
@@ -332,7 +288,7 @@ def _get_surfaces(faces, tet_faces, adj_tets, tag, nr_nodes):
     adj_diff[tag == -1] = False  # no triangles for "air" tetrahedra
 
     idx_surface_tri = np.unique(tet_faces[adj_diff])
-    conn_nodes = _get_connectivity_matrix(faces[idx_surface_tri], nr_nodes)
+    conn_nodes = node_adjacency(faces[idx_surface_tri], nr_nodes)
     nneighb = conn_nodes.getnnz(axis=1)
     nfaces = np.bincount(faces[idx_surface_tri].reshape(-1), minlength=nr_nodes)
     # face_node_diff > 0 indicates a more complex surface topology (T-junction, ...)
@@ -500,7 +456,7 @@ def _get_test_nodes(
     return idx_test_nodes
 
 
-def _get_spikes_from_conn_matrix(conn_nodes, idx_test_nodes, nneighb):
+def _get_spikes_from_conn_matrix(conn_nodes, idx_test_nodes):
     """Test which nodes in idx_test_nodes are spike nodes
 
     Parameters
@@ -509,8 +465,6 @@ def _get_spikes_from_conn_matrix(conn_nodes, idx_test_nodes, nneighb):
         node connectivity matrix
     idx_test_nodes: ndarray
         mask of the candidate nodes
-    nneighb: nr_nodesx1 ndarray
-        number of neighbor surface nodes
 
     Returns
     -------
@@ -639,7 +593,7 @@ def _get_new_tag_for_spikes(idx_spike_nodes, adj_tets, elm, tag, node_nr):
     tag_buff = -1 * np.ones_like(tag_spk)
     idx_spike_tets = np.empty(0, dtype=int)
     spike_data = []
-    ptr, node_tets = _node_to_elements(elm, node_nr)
+    ptr, node_tets = node_to_elements(elm, node_nr)
     for idx_node in idx_spike_nodes:
         idx_all_tets = node_tets[ptr[idx_node] : ptr[idx_node + 1]]
         idx_tets = np.copy(idx_all_tets)
@@ -663,7 +617,7 @@ def _get_new_tag_for_spikes(idx_spike_nodes, adj_tets, elm, tag, node_nr):
         idx_neigh = np.setdiff1d(idx_neigh, idx_spike_tets)
         tag_neigh = tag_spk[idx_neigh]
         if np.any(np.diff(tag_neigh)):
-            logger.warning("ambiguous new tag for node " + str(idx_node))
+            logger.warning(f"ambiguous new tag for node {idx_node}")
         tag_buff[idx_spike_tets] = tag_neigh[0]
 
         spike_data.append(
@@ -775,7 +729,7 @@ def _select_splits_from_candidates(splittest, node_number_list, node_coord, tag_
         (idx_spikenode (1-based), idx_2nd_node, tag_old, tag_new)
     """
     splitlist = []
-    ptr, node_tets = _node_to_elements(
+    ptr, node_tets = node_to_elements(
         node_number_list - 1,
         len(node_coord),
         np.array([sp[:2] for sp in splittest], dtype=int).reshape(-1) - 1,
@@ -937,7 +891,7 @@ def update_tag_from_label_img(m, adj_tets, vol, affine, label_GM=None, label_CSF
         return np.sum(adj_diff, axis=1)
 
     m.elm.tag2 = np.copy(m.elm.tag1)
-    for i in range(20):
+    for _ in range(20):
         nr_diff_pre = get_nr_diff_tag(m.elm.tag1, adj_tets)
         idx_relabel = (nr_diff_pre > 1) * (best_tag != m.elm.tag1)
         if label_GM is not None:
@@ -955,7 +909,7 @@ def update_tag_from_label_img(m, adj_tets, vol, affine, label_GM=None, label_CSF
     # Tets relabeled to 0 get their original label back
     idx_relabel = m.elm.get_tags(0)
     m.elm.tag1[idx_relabel] = m.elm.tag2[idx_relabel]
-    logger.info("   Relabled " + str(np.sum(m.elm.tag1 != m.elm.tag2)) + " tets")
+    logger.info(f"   Relabeled {np.sum(m.elm.tag1 != m.elm.tag2)} tets")
     m.elm.tag2[:] = m.elm.tag1
     return m
 
@@ -1032,10 +986,10 @@ def update_tag_from_tet_neighbors(m, faces, tet_faces, adj_tets, nr_iter=12):
             # Keep the relabeling of tets with two different neighbors from giving them 3 or 4 again
             idx = (tag == tag_buffer) * just_relabelled
             relabeling_allowed[idx] = False
-        logger.info("     It. " + str(i) + ": relabled " + str(np.sum(tag_buffer != tag)) + " tets")
+        logger.info(f"     It. {i}: relabeled {np.sum(tag_buffer != tag)} tets")
         tag_buffer[:] = tag
 
-    logger.info("   Relabeled " + str(np.sum(m.elm.tag1 != tag)) + " tets")
+    logger.info(f"   Relabeled {np.sum(m.elm.tag1 != tag)} tets")
     m.elm.tag1 = tag
     m.elm.tag2[:] = m.elm.tag1
     return m
@@ -1092,20 +1046,12 @@ def update_tag_from_surface(m, faces, tet_faces, adj_tets, do_splits=False, fast
         fast_track=fast_track,
     )
 
-    logger.info(
-        "     Testing "
-        + str(np.sum(idx_test_nodes))
-        + " nodes (matrix: "
-        + str(conn_nodes.shape)
-        + ", "
-        + str(conn_nodes.nnz)
-        + " entries)"
-    )
-    idx_spike_nodes = _get_spikes_from_conn_matrix(conn_nodes, idx_test_nodes, nneighb)
+    logger.info(f"     Testing {np.sum(idx_test_nodes)} nodes (matrix: {conn_nodes.shape}, {conn_nodes.nnz} entries)")
+    idx_spike_nodes = _get_spikes_from_conn_matrix(conn_nodes, idx_test_nodes)
 
     tag_buff = m.elm.tag1
     m.elm.tag1, sp_dat = _get_new_tag_for_spikes(idx_spike_nodes, adj_tets, m.elm[:], m.elm.tag1, m.nodes.nr)
-    logger.info("   Relabled " + str(np.sum(m.elm.tag1 != m.elm.tag2)) + " tets")
+    logger.info(f"   Relabeled {np.sum(m.elm.tag1 != m.elm.tag2)} tets")
     m.elm.tag2[:] = m.elm.tag1
 
     if do_splits:
@@ -1128,7 +1074,7 @@ def update_tag_from_surface(m, faces, tet_faces, adj_tets, do_splits=False, fast
 
         n_tet_pre = m.elm.nr
         _split_spikes(m, splitlist)
-        logger.info("   Split " + str(m.elm.nr - n_tet_pre) + " tets")
+        logger.info(f"   Split {m.elm.nr - n_tet_pre} tets")
         m.elm.tag2 = m.elm.tag1.copy()
 
     return m
@@ -1157,7 +1103,7 @@ def _remove_spikes(m, label_img, affine, label_GM=2, label_CSF=3):
     """
     logger.info("Removing Spikes")
     logger.info(" Step 1: Update tags from label image")
-    faces, tet_faces, adj_tets = m.elm._get_tet_faces_and_adjacent_tets()
+    faces, tet_faces, adj_tets = m.elm.tet_faces_and_neighbors()
     tag_buff = m.elm.tag1.copy()
     m = update_tag_from_label_img(m, adj_tets, label_img, affine, label_GM=label_GM, label_CSF=label_CSF)
 
@@ -1168,16 +1114,11 @@ def _remove_spikes(m, label_img, affine, label_GM=2, label_CSF=3):
     m = update_tag_from_surface(m, faces, tet_faces, adj_tets, do_splits=True)
 
     logger.info(
-        "Done Removing Spikes: Total number of relabled tets: "
-        + str(np.sum(m.elm.tag1[: len(tag_buff)] != tag_buff))
-        + "; Number of split tets: "
-        + str(len(m.elm.tag1) - len(tag_buff))
+        f"Done Removing Spikes: Total number of relabeled tets: {np.sum(m.elm.tag1[: len(tag_buff)] != tag_buff)}; "
+        f"Number of split tets: {len(m.elm.tag1) - len(tag_buff)}"
     )
 
-    idx_keep = np.where(m.elm.tag1 != -1)[0] + 1
-    m = m.crop_mesh(elements=idx_keep)
-
-    return m
+    return m.crop_mesh(elements=np.flatnonzero(m.elm.tag1 != -1) + 1)
 
 
 def _fix_labels(m, label_img):
@@ -1433,7 +1374,7 @@ def create_mesh(
         label_img, affine = transformations.pad_vol(label_img, affine, 30)
 
     logger.info("Calculating tissue thickness")
-    start = time.time()
+    start = time.perf_counter()
     thickness = calc_thickness(label_img)
     thickness[thickness < 0.5] = 100  # background
     voxel_size = get_vox_size(affine)
@@ -1462,21 +1403,19 @@ def create_mesh(
 
     # Limit the triangle size of the outer surface so that electrode meshing works
     if skin_facet_size is not None:
-        boundary = ((label_img > 0) & (label_img != ElementTags.CREAM)).astype("int8")
-        boundary = boundary - erosion(boundary, 1)
+        head = (label_img > 0) & (label_img != ElementTags.CREAM)
+        boundary = head & dilate_cube(~head)
         if skin_tag is not None:
             # Only the boundary of label skin_tag-1000, to save tetrahedra
-            skin_tet_tag = skin_tag - ElementTags.TH_SURFACE_START
-            boundary *= label_img == skin_tet_tag
-            boundary = dilate(boundary, 1)
-            boundary *= label_img == skin_tet_tag
+            is_skin = label_img == skin_tag - ElementTags.TH_SURFACE_START
+            boundary = dilate_cube(boundary & is_skin) & is_skin
         else:
-            boundary = dilate(boundary, 1)
+            boundary = dilate_cube(boundary)
         size_field[boundary] = skin_facet_size
         size_field[label_img == ElementTags.CREAM] = skin_facet_size
-        del boundary
+        del head, boundary
 
-    logger.info("Time to prepare meshing: " + format_time(time.time() - start))
+    logger.info(f"Time to prepare meshing: {format_time(time.perf_counter() - start)}")
 
     if debug:
         tmp_nii = nib.Nifti1Image(size_field, affine)
@@ -1487,7 +1426,7 @@ def create_mesh(
         nifti.save(tmp_nii, os.path.join(debug_path, "label_img.nii.gz"))
         del tmp_nii
 
-    start = time.time()
+    start = time.perf_counter()
     m = image2mesh(
         label_img,
         affine,
@@ -1502,10 +1441,10 @@ def create_mesh(
     del size_field
     del distance_field
 
-    logger.info("Time to mesh: " + format_time(time.time() - start))
+    logger.info(f"Time to mesh: {format_time(time.perf_counter() - start)}")
 
     # The surfaces are reconstructed later
-    start = time.time()
+    start = time.perf_counter()
     m = m.crop_mesh(elm_type=4)
 
     m = _fix_labels(m, label_img)
@@ -1547,7 +1486,7 @@ def create_mesh(
 
     m = _run_mmg(m, 2, mmg_noinsert)
 
-    logger.info("Time to post-process mesh: " + format_time(time.time() - start))
+    logger.info(f"Time to post-process mesh: {format_time(time.perf_counter() - start)}")
     return m
 
 
@@ -1556,7 +1495,7 @@ def apply_cream_layer(label_img, size_field, distance_field, cream_thickness):
     # image boundary is its own neighbor outside of the image, as in grey_dilation's reflective boundary.
     shape = np.array(label_img.shape)
     layer = np.nonzero(dilate_cross(label_img > 0) & (label_img == 0))
-    for i in range(cream_thickness):
+    for _ in range(cream_thickness):
         coords = np.array(layer)
         if coords.shape[1] == 0:
             break

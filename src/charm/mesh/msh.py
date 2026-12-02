@@ -20,7 +20,6 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import copy
 import warnings
-from functools import partial
 
 import cortech
 import nibabel
@@ -318,7 +317,7 @@ class Elements:
         face_adjacency_list[is_shared] = np.sort(face_adjacency_list[is_shared], axis=1)
         return faces[idx], inv.reshape(-1, 4), face_adjacency_list
 
-    def _get_tet_faces_and_adjacent_tets(self):
+    def tet_faces_and_neighbors(self):
         """reconstructs the triangle faces of the tetrahedra for further use
             by Msh.reconstruct_unique_surface() and during mesh despiking
 
@@ -466,7 +465,7 @@ class Msh:
             case np.ndarray():
                 nodes = Nodes(nodes)
             case _:
-                raise ValueError()
+                raise TypeError(f"nodes must be Nodes or an array, got {type(nodes)}")
         self.nodes = nodes
 
         match elements:
@@ -477,7 +476,7 @@ class Msh:
             case dict():
                 elements = Elements(**elements)
             case _:
-                raise ValueError()
+                raise TypeError(f"elements must be Elements or a dict, got {type(elements)}")
         self.elm = elements
 
         self.fn = ""
@@ -515,16 +514,16 @@ class Msh:
         elm_keep = np.zeros((self.elm.nr,), dtype=bool)
 
         if tags is not None:
-            elm_keep += np.isin(self.elm.tag1, tags)
+            elm_keep |= np.isin(self.elm.tag1, tags)
 
         if elm_type is not None:
-            elm_keep += np.isin(self.elm.elm_type, elm_type)
+            elm_keep |= np.isin(self.elm.elm_type, elm_type)
 
         if nodes is not None:
-            elm_keep += np.any(np.isin(self.elm.node_number_list, nodes).reshape(-1, 4), axis=1)
+            elm_keep |= np.any(np.isin(self.elm.node_number_list, nodes), axis=1)
 
         if elements is not None:
-            elm_keep += np.isin(self.elm.elm_number, elements)
+            elm_keep |= np.isin(self.elm.elm_number, elements)
 
         if not np.any(elm_keep):
             raise ValueError("Could not find any element to crop!")
@@ -570,7 +569,7 @@ class Msh:
         """
         if self.nodes.nr == 0:
             return copy.deepcopy(other)
-        elif other.nodes.nr == 0:
+        if other.nodes.nr == 0:
             return copy.deepcopy(self)
 
         joined = copy.deepcopy(self)
@@ -605,7 +604,6 @@ class Msh:
         baricenters: ElementData
         """
         bar = ElementData(np.zeros((self.elm.nr, 3), dtype=float), "baricenter", mesh=self)
-        bar.mesh = self
         th_indexes = self.elm.tetrahedra
         tr_indexes = self.elm.triangles
 
@@ -617,13 +615,8 @@ class Msh:
 
         return bar
 
-    def elements_volumes_and_areas(self, return_signed_volume: bool = False):
+    def elements_volumes_and_areas(self):
         """Calculates the volumes of tetrahedra and areas of triangles, in the mesh's unit (normally mm)
-
-        Parameters
-        ----------
-        return_signed_volume: bool
-            If true, return the signed volume of tetrahedra.
 
         Returns
         ----------
@@ -641,8 +634,7 @@ class Msh:
 
         th_indexes = self.elm.tetrahedra
         node_th = self.nodes[self.elm[th_indexes]]
-        signed_vol = _compute_signed_tetrahedra_volume(node_th)
-        vol[th_indexes] = signed_vol if return_signed_volume else np.abs(signed_vol)
+        vol[th_indexes] = np.abs(_compute_signed_tetrahedra_volume(node_th))
 
         return vol
 
@@ -651,7 +643,7 @@ class Msh:
 
         Returns
         --------
-        min_triangle_angles: ElementData
+        triangle_angles: ElementData
             The three angles of each triangle in degrees, nan at other elements
         """
         tr_indexes = self.elm.triangles
@@ -668,7 +660,7 @@ class Msh:
         ).T
         angles = np.rad2deg(np.arccos(cos_angles))
 
-        angle_field = ElementData(np.nan * np.zeros((self.elm.nr, 3)), "min_triangle_angles")
+        angle_field = ElementData(np.full((self.elm.nr, 3), np.nan), "triangle_angles")
         angle_field[tr_indexes] = angles
         return angle_field
 
@@ -711,9 +703,7 @@ class Msh:
         """
         areas = self.elements_volumes_and_areas()[self.elm.triangles]
         triangle_nodes = self.elm[self.elm.triangles, :3] - 1
-        nd = np.bincount(triangle_nodes.reshape(-1), np.repeat(areas / 3.0, 3), self.nodes.nr)
-
-        return nd
+        return np.bincount(triangle_nodes.reshape(-1), np.repeat(areas / 3.0, 3), self.nodes.nr)
 
     def nodes_normals(self, triangles=None, smooth=0):
         """Normals for all nodes in a surface
@@ -731,10 +721,7 @@ class Msh:
         nd: ndarray
             Normal of each surface node
         """
-        if triangles is None:
-            elements = self.elm.triangles - 1
-        else:
-            elements = triangles - 1
+        elements = (self.elm.triangles if triangles is None else triangles) - 1
         triangle_nodes = self.elm.node_number_list[elements, :3] - 1
 
         node_tr = self.nodes.node_coord[triangle_nodes]
@@ -743,7 +730,7 @@ class Msh:
         normals = np.cross(sideA, sideB)
 
         nd = np.zeros((self.nodes.nr, 3))
-        for s in range(smooth + 1):
+        for _ in range(smooth + 1):
             for i in range(3):
                 nd[:, i] = np.bincount(
                     triangle_nodes.reshape(-1),
@@ -831,17 +818,13 @@ class Msh:
         tr_tags = np.unique(self.elm.tag1[self.elm.get_triangles()])
         corresponding_th_indices = -np.ones(len(self.elm.triangles), dtype=int)
         for t in tr_tags:
-            to_crop = [t]
-            to_crop.append(t - ElementTags.TH_SURFACE_START)
-
-            th_of_interest = self.elm.get_tetrahedra(to_crop, return_indices=True)
+            th_of_interest = self.elm.get_tetrahedra([t, t - ElementTags.TH_SURFACE_START], return_indices=True)
             if len(th_of_interest) == 0:
                 continue
             tr_of_interest = self.elm.get_triangles(t, return_indices=True)
 
             th = self.elm.node_number_list[th_of_interest]
             faces = th[:, [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]].reshape(-1, 3)
-            faces = faces.reshape(-1, 3)
             faces_hash_array = _hash_rows(faces)
 
             tr = self.elm.node_number_list[tr_of_interest, :3]
@@ -860,11 +843,10 @@ class Msh:
             # Match the rest to outer boundary faces of any tag, leaving out "air" tetrahedra (tag1 = -1)
             idx_th_all = self.elm.get_tetrahedra(-1, invert_tags=True, return_indices=True)
             th = self.elm.node_number_list[idx_th_all]
-            faces = th[:, [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]]
-            faces = faces.reshape(-1, 3)
+            faces = th[:, [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]].reshape(-1, 3)
             faces_hash_array = _hash_rows(faces)
             # Faces in a single tetrahedron are on the outer boundary
-            [faces_hash_array, idx_fc, counts] = np.unique(faces_hash_array, return_index=True, return_counts=True)
+            faces_hash_array, idx_fc, counts = np.unique(faces_hash_array, return_index=True, return_counts=True)
             faces_hash_array = faces_hash_array[counts == 1]
             idx_fc = idx_fc[counts == 1]
 
@@ -910,7 +892,7 @@ class Msh:
 
         return indices, points
 
-    def intersect_ray(self, points, directions, AABBTree=None):
+    def intersect_ray(self, points, directions):
         """Finds the triangle (if any) that intersects with the rays starting
         at points and pointing into directions
 
@@ -920,8 +902,6 @@ class Msh:
             start points
         directions: (N, 3) array
             direction vectors
-        AABBTree: (optional)
-            Precalculated tree with an intersection(start, end) method
 
         Returns
         --------
@@ -941,16 +921,12 @@ class Msh:
         idx, far = self._intersect_segment_getfarpoint(points, directions)
 
         if len(idx) > 0:
-            if AABBTree is None:
-                indices, intercpt_pos = cgal.segment_triangle_intersection(
-                    self.nodes[:],
-                    self.elm[self.elm.get_triangles(), :3] - 1,
-                    points[idx, :],
-                    far,
-                )
-            else:
-                indices, intercpt_pos = AABBTree.intersection(points[idx, :], far)
-
+            indices, intercpt_pos = cgal.segment_triangle_intersection(
+                self.nodes[:],
+                self.elm[self.elm.get_triangles(), :3] - 1,
+                points[idx, :],
+                far,
+            )
             if len(indices) > 0:
                 indices[:, 1] = self.elm.triangles[indices[:, 1]]
                 indices[:, 0] = idx[indices[:, 0]]
@@ -980,55 +956,23 @@ class Msh:
             end points of the intersecting rays
         """
         eps = 0.01
-        ROI = [
-            [
-                np.min(self.nodes.node_coord[:, 0]) - eps,
-                np.max(self.nodes.node_coord[:, 0]) + eps,
-            ],
-            [
-                np.min(self.nodes.node_coord[:, 1]) - eps,
-                np.max(self.nodes.node_coord[:, 1]) + eps,
-            ],
-            [
-                np.min(self.nodes.node_coord[:, 2]) - eps,
-                np.max(self.nodes.node_coord[:, 2]) + eps,
-            ],
-        ]
+        low = self.nodes.node_coord.min(axis=0) - eps
+        high = self.nodes.node_coord.max(axis=0) + eps
 
         has_far = np.zeros(points.shape[0], dtype=bool)
         scale = np.zeros(points.shape[0])
 
-        plane_idx = [[1, 2], [0, 2], [0, 1]]
         for k in range(3):
-            idx = np.logical_and(directions[:, k] < 0, points[:, k] > ROI[k][0])
-            s = (ROI[k][0] - points[idx, k]) / directions[idx, k]
-            p = points[idx, :] + s.reshape(-1, 1) * directions[idx, :]
-
-            inside_rect = (
-                (p[:, plane_idx[k][0]] >= ROI[plane_idx[k][0]][0])
-                * (p[:, plane_idx[k][0]] <= ROI[plane_idx[k][0]][1])
-                * (p[:, plane_idx[k][1]] >= ROI[plane_idx[k][1]][0])
-                * (p[:, plane_idx[k][1]] <= ROI[plane_idx[k][1]][1])
-            )
-            idx[idx] = inside_rect
-
-            has_far[idx] = True
-            scale[idx] = s[inside_rect]
-
-            idx = np.logical_and(directions[:, k] > 0, points[:, k] < ROI[k][1])
-            s = (ROI[k][1] - points[idx, k]) / directions[idx, k]
-            p = points[idx, :] + s.reshape(-1, 1) * directions[idx, :]
-
-            inside_rect = (
-                (p[:, plane_idx[k][0]] >= ROI[plane_idx[k][0]][0])
-                * (p[:, plane_idx[k][0]] <= ROI[plane_idx[k][0]][1])
-                * (p[:, plane_idx[k][1]] >= ROI[plane_idx[k][1]][0])
-                * (p[:, plane_idx[k][1]] <= ROI[plane_idx[k][1]][1])
-            )
-
-            idx[idx] = inside_rect
-            has_far[idx] = True
-            scale[idx] = s[inside_rect]
+            others = [axis for axis in range(3) if axis != k]
+            towards_low = (directions[:, k] < 0) & (points[:, k] > low[k])
+            towards_high = (directions[:, k] > 0) & (points[:, k] < high[k])
+            for leaving, bound in ((towards_low, low[k]), (towards_high, high[k])):
+                s = (bound - points[leaving, k]) / directions[leaving, k]
+                p = points[leaving][:, others] + s[:, None] * directions[leaving][:, others]
+                inside_rect = np.all((p >= low[others]) & (p <= high[others]), axis=1)
+                leaving[leaving] = inside_rect
+                has_far[leaving] = True
+                scale[leaving] = s[inside_rect]
 
         far = points[has_far] + scale[has_far].reshape(-1, 1) * directions[has_far]
 
@@ -1137,10 +1081,8 @@ class Msh:
         self,
         points,
         surface_tags: int | list[int] | tuple | np.ndarray | None = None,
-        distance: float | np.ndarray = 0.0,
-        return_element_index: bool | np.ndarray = False,
     ):
-        """Find the position on the surface closest to each coordinate
+        """Find the position on the surface closest to each point
 
         Parameters
         -------
@@ -1149,57 +1091,21 @@ class Msh:
         surface_tags: (optional)
             Tag of the target surface. Default: None (positions will be
             projected on closest surface)
-        distance: float or nx1 ndarray (optional)
-            Distance (normal) to the surface to be enforced. Default: 0
-            Note: negative values will move the point inside, positive values
-            outside the volume defined by the surface
-        return_element_index: bool (optional)
-            whether to return the elm index (one-based) of the triangle
-            containing the closest surface point
 
         Returns
         ------
         coords_projected: nx3 ndarray
             coordinates projected on the surface
-        elm_index: (n,) ndarray
-            Only if return_element_index is set
         """
-        points = np.array(points)
-        if points.ndim == 1:
-            points = points.reshape((1, len(points)))
+        points = np.atleast_2d(points)
 
         tri_mask = self.elm.get_triangles(surface_tags)
         tri_node_list = self.elm.node_number_list[tri_mask, :3] - 1
-        tri_nodes = np.unique(tri_node_list)
-
-        vertices = self.nodes.node_coord[tri_nodes]
-
-        old2new = np.zeros(tri_nodes[-1] + 1, dtype=np.int32)
-        old2new[tri_nodes] = np.arange(len(tri_nodes))
-        faces = old2new[tri_node_list]
+        tri_nodes, faces = np.unique(tri_node_list, return_inverse=True)
 
         # A real skin surface has pinched vertices, and projecting does not care.
-        surface = cortech.Surface(vertices, faces, check_topology=False)
-        tris, _, projs, _ = surface.project_points(points)
-
-        if not np.all(np.isclose(distance, 0.0)):
-            distance = np.array(distance)
-            if distance.ndim == 0:
-                distance = distance.reshape(1)
-
-            tri_pts = surface.as_mesh()[tris]
-
-            sideA = tri_pts[:, 1] - tri_pts[:, 0]
-            sideB = tri_pts[:, 2] - tri_pts[:, 0]
-            n = np.cross(sideA, sideB)
-            n /= np.linalg.norm(n, axis=1)[:, None]
-
-            projs += distance[:, None] * n
-
-        if return_element_index:
-            return projs, np.flatnonzero(tri_mask)[tris] + 1
-        else:
-            return projs
+        surface = cortech.Surface(self.nodes.node_coord[tri_nodes], faces.reshape(-1, 3), check_topology=False)
+        return surface.project_points(points)[2]
 
     def reconstruct_unique_surface(
         self,
@@ -1225,7 +1131,7 @@ class Msh:
             add outer boundary to mesh using given index. NOTE: This boundary
             has highest priority, and will be placed "first" (Default: None)
         faces (Default: None), idx_tet_faces (Default: None), adj_tets (Default: None):
-            Output of Elements._get_tet_faces_and_adjacent_tets().
+            Output of Elements.tet_faces_and_neighbors().
             Can be passed here to speed up surface reco.
 
         Note
@@ -1258,7 +1164,7 @@ class Msh:
             add_outer_as -= ElementTags.TH_SURFACE_START
 
         if (faces is None) or (idx_tet_faces is None) or (adj_tets is None):
-            faces, idx_tet_faces, adj_tets = self.elm._get_tet_faces_and_adjacent_tets()
+            faces, idx_tet_faces, adj_tets = self.elm.tet_faces_and_neighbors()
 
         tag = copy.copy(self.elm.tag1)
 
@@ -1358,13 +1264,7 @@ class Msh:
         nodes_mask = np.zeros(self.nodes.nr, dtype=bool)
         nodes_mask[surf_nodes] = True
 
-        tr = self.elm[self.elm.triangles, :3] - 1
-        rows = tr[:, [0, 0, 1, 1, 2, 2]].ravel()
-        columns = tr[:, [1, 2, 0, 2, 0, 1]].ravel()
-        adj_tr = scipy.sparse.csr_matrix(
-            (np.ones(rows.size, dtype=bool), (rows, columns)), shape=(self.nodes.nr, self.nodes.nr)
-        )
-        adj_tr.sum_duplicates()
+        adj_tr = node_adjacency(self.elm[self.elm.triangles, :3] - 1, self.nodes.nr)
         adj_indices = np.ascontiguousarray(adj_tr.indices, np.uint64)
         adj_indptr = np.ascontiguousarray(adj_tr.indptr, np.uint64)
         surf_nodes = surf_nodes.astype(np.uint64)
@@ -1407,37 +1307,12 @@ class Msh:
 
         self.nodes.node_coord = smooth_mesh.nodes.node_coord
 
-    def split_tets_along_line(self, idx_n1, idx_n2, do_checks=True, return_tetindices=False):
-        """Add a node halfway between the two given nodes and split all
-        tetrahedra on the line between them. Works in-place.
-
-        Parameters
-        ----------
-        idx_n1 : int
-            index of first node
-        idx_n2 : int
-            index of second node
-        do_checks : bool, optional
-            The mesh must only contain tets and no data. The corresponding
-            checks can be disabled to gain a bit of speed. The default is True.
-        return_tetindices : bool, optional
-            The indices of the new tetrahedra are returned if set to True.
-            The default is False.
-
-        Returns
-        -------
-        tets1, tets2: lists of ints (optional)
-            The tetrahedra connected to nodes n1 and n2, when return_tetindices is
-            set. The new node is added at the end, so its index equals the number
-            of nodes in the mesh. All indices are 1-based.
-        """
-        split = self.split_tets_along_lines([(idx_n1, idx_n2)], do_checks)[0]
-        if return_tetindices:
-            return split
-
     def split_tets_along_lines(self, lines, do_checks=True):
-        """Splits along each of the given (idx_n1, idx_n2) in turn, as if by repeated calls
-        to split_tets_along_line, returning their tets1, tets2. Works in-place.
+        """Add a node halfway between each of the given (idx_n1, idx_n2) pairs of nodes in turn,
+        splitting the tetrahedra on the line between them. Works in-place.
+
+        The new nodes are added at the end. Returns, for each line, the 1-based indices of the
+        tetrahedra connected to idx_n1 and of those connected to idx_n2 after the split.
 
         A split only touches the few tets around a line, so they are looked up through the
         tets of each node and the arrays of the mesh are only extended at the end.
@@ -1448,7 +1323,7 @@ class Msh:
         nr_nodes = self.nodes.nr
         nr_elements = self.elm.nr
         line_nodes = {int(node) for line in lines for node in line}
-        ptr, tets = _node_to_elements(self.elm.node_number_list - 1, nr_nodes, np.array(sorted(line_nodes)) - 1)
+        ptr, tets = node_to_elements(self.elm.node_number_list - 1, nr_nodes, np.array(sorted(line_nodes)) - 1)
         tets_of_node = {}
 
         def node_tets(node):
@@ -1472,8 +1347,8 @@ class Msh:
         n_added_elements = 0
         new_element_sources = []
         result = []
-        for idx_n1, idx_n2 in lines:
-            idx_n1, idx_n2 = int(idx_n1), int(idx_n2)
+        for n1, n2 in lines:
+            idx_n1, idx_n2 = int(n1), int(n2)
             orgtets = sorted(node_tets(idx_n1) & node_tets(idx_n2))
             if len(orgtets) == 0:
                 raise ValueError("The two nodes are not connected!")
@@ -1520,31 +1395,31 @@ class Msh:
         return result
 
 
-class Data:
-    """Store data in elements or nodes
+class ElementData:
+    """Data (scalar, vector or tensor) defined in mesh elements.
 
     Parameters
     -----------------------
-    value: np.ndarray
-        Value of field in nodes
-
-    field_name: str (optional)
-        name of field. Default: empty
-
+    value: ndarray
+        Value of field in elements. Should have the shape
+            - (n_elm,) or (n_elm, 1) for scalar fields
+            - (n_elm, 3) for vector fields
+            - (n_elm, 9) for tensors
+    name: str (optional)
+        name of field. Default: ''
     mesh: charm.mesh.msh.Msh (optional)
-        Mesh where the field is define. Required for several methods
+        Mesh structure where the field is defined. Required for interpolation
 
     Attributes
-    --------------
+    --------------------------
     value: ndarray
-        Value of field in nodes
+        Value of field in elements
     field_name: str
         name of field
     nr: property
         number of data points
     nr_comp: property
         number of dimensions per data point (1 for scalars, 3 for vectors)
-
     """
 
     def __init__(self, value, name="", mesh=None):
@@ -1553,10 +1428,10 @@ class Data:
         self.mesh = mesh
 
         if value.ndim > 2:
-            raise ValueError("Can only handle 1 and 2 dimensional fields Tensors should be given as a Nx9 array")
+            raise ValueError("Can only handle 1 and 2 dimensional fields. Tensors should be given as a Nx9 array")
 
         if self.nr_comp > self.nr:
-            warnings.warn("Second axis larger than the first Field is probably transposed")
+            warnings.warn("Second axis larger than the first. Field is probably transposed", stacklevel=2)
 
     @property
     def nr(self):
@@ -1566,39 +1441,28 @@ class Data:
     @property
     def nr_comp(self):
         """Number of field components"""
-        try:
-            return self.value.shape[1]
-        except IndexError:
-            return 1
+        return 1 if self.value.ndim == 1 else self.value.shape[1]
 
     def __getitem__(self, index):
         return _getitem_one_indexed(self.value, index)
 
-    def to_deformed_grid(
-        self,
-        warp,
-        reference,
-        out=None,
-        out_original=None,
-        order=1,
-        inverse_warp=None,
-        reference_original=None,
-        binary=False,
-        fix_boundary_zeros=True,
-    ):
-        """Interpolates field to a grid and apply non-linear interpolation
+    def __setitem__(self, index, item):
+        self.value[_fix_indexing_one(index)] = item
 
-        We first interpolate to a grid and then apply the transformation in order to
-        avoid problems from deformed triangles
+    def _require_mesh(self) -> "Msh":
+        if self.mesh is None:
+            raise ValueError("Cannot evaluate function if .mesh property is not assigned")
+        return self.mesh
+
+    def to_deformed_grid(self, warp, reference, out=None, out_original=None, order=1, reference_original=None):
+        """Interpolate the field to a grid, then warp it non-linearly.
+
+        Gridding first avoids problems from deformed triangles.
 
         Parameters
         ------------
         warp: str
-            Name of file with the transformation. Can either be a nifti file
-            where each voxel corresponds to coordinates (x, y, z) in the original space
-            or an affine transformation defined from the target space to the original
-            space. In the later case, the name must finish in ".mat", and it will be read
-            with the numpy loadtxt file
+            Name of a nifti file where each voxel holds the coordinates (x, y, z) in the original space
         reference: str
             Name of reference file. The output will be in the same space
             as the reference (same affine transfomation and same dimensions)
@@ -1608,105 +1472,31 @@ class Data:
             If not None, the volume in the original grid be written to this file as a nifti
         order: int (optional)
             Interpolation order to be used for transformation. Default: 1
-        inverse_warp: str
-            Name of nifti file with inverse the transformation. Used to rotate vectors to the
-            target space in the case of non-liner transformations. If the transformation is
-            linear, the inverse matrix is used.
         reference_original: str
             Name of nifti file with reference in the original space. Used to determine
             the dimensions and affine transformation for the initial griding
-        binary: bool (optional)
-            If True, thresholds the image at 0.5 and converts to np.uint8. Default: False
-        fix_boundary_zeros: bool (Optional)
-            Whether to replace zeros at boundaries of deformation field by values
-            of clostest non-zero voxel; relevant only for non-linear transforms
-            (Default: True)
 
         Returns
         --------
-        img: nibabel.Nifti1Pair
+        img: nibabel.Nifti1Image
             Nibabel image object with tranformed field
         """
         self._require_mesh()
-        if reference_original is None:
-            reference_nifti = nifti.load(reference)
-        else:
-            reference_nifti = nifti.load(reference_original)
+        reference_nifti = nifti.load(reference if reference_original is None else reference_original)
         affine = reference_nifti.affine
-        dimensions = reference_nifti.shape[:3]
-        image = self.interpolate_to_grid(dimensions, affine)
-        if len(image.shape) == 3:
+        image = self.interpolate_to_grid(reference_nifti.shape[:3], affine)
+        if image.ndim == 3:
             image = image[..., None]
 
         if out_original is not None:
-            img = nibabel.Nifti1Pair(image, affine)
+            img = nibabel.Nifti1Image(image, affine)
             img.header.set_xyzt_units("mm")
             img.set_qform(affine)
             if image.dtype == np.float64:
                 img.set_data_dtype(np.float32)
             nifti.save(img, out_original)
 
-        img = nifti_transform(
-            (image, affine),
-            warp,
-            reference,
-            out=out,
-            order=order,
-            inverse_warp=inverse_warp,
-            binary=binary,
-            fix_boundary_zeros=fix_boundary_zeros,
-        )
-
-        return img
-
-    def __setitem__(self, index, item):
-        index = _fix_indexing_one(index)
-        self.value[index] = item
-
-    def interpolate_to_grid(self, n_voxels, affine):
-        raise NotImplementedError
-
-    def _require_mesh(self) -> "Msh":
-        if self.mesh is None:
-            raise ValueError("Cannot evaluate function if .mesh property is not assigned")
-        return self.mesh
-
-
-class ElementData(Data):
-    """
-    Data (scalar, vector or tensor) defined in mesh elements.
-
-    Parameters
-    -----------------------
-    value: ndarray
-        Value of field in elements. Should have the shape
-            - (n_elm,) or (n_elm, 1) for scalar fields
-            - (n_elm, 3) for vector fields
-            - (n_elm, 9) for tensors
-
-    field_name: str (optional)
-        name of field. Default: ''
-
-    mesh: charm.mesh.msh.Msh (optional)
-        Mesh structure where the field is defined. Required for many methods
-
-
-    Attributes
-    --------------------------
-    value: ndarray
-        Value of field in elements
-    field_name: str
-        name of field
-    elm_number: ndarray
-        index of elements
-    nr: property
-        number of data points
-    nr_comp: property
-        number of dimensions per data point (1 for scalars, 3 for vectors)
-    """
-
-    def __init__(self, value, name="", mesh=None):
-        Data.__init__(self, value=value, name=name, mesh=mesh)
+        return nifti_transform((image, affine), warp, reference, out=out, order=order)
 
     def interpolate_to_grid(self, n_voxels, affine):
         """Interpolates the ElementData into a grid. Each voxel takes the value of
@@ -1758,42 +1548,6 @@ class ElementData(Data):
             image = np.squeeze(image, axis=3)
         return image
 
-    @classmethod
-    def from_data_grid(cls, mesh, data_grid, affine, field_name="", **kwargs):
-        """Defines an ElementData field from a mesh and gridded data
-
-        Parameters
-        ---------
-        mesh: Msh()
-            Mesh structure where the field is to be interpolated
-        data_grid: ndarray
-            Array of 3 or 4 dimensions with data
-        affine: 4x4 ndarray
-            Array describing the affine transformation from the data grid to the mesh
-            space
-        kwargs: see the scipy.ndimage.map_coordinates documentation
-        """
-        assert len(data_grid.shape) in [
-            3,
-            4,
-        ], "The data grid must have 3 or 4 dimensions"
-        coords = element_grid_coordinates(mesh, data_grid.shape, affine)
-
-        f = partial(
-            scipy.ndimage.map_coordinates,
-            coordinates=coords,
-            output=data_grid.dtype,
-            **kwargs,
-        )
-        if len(data_grid.shape) == 4:
-            indim = data_grid.shape[3]
-            outdata = np.array([f(data_grid[..., i]) for i in range(indim)]).T
-        elif len(data_grid.shape) == 3:
-            outdata = f(data_grid)
-
-        ed = cls(outdata, name=field_name, mesh=mesh)
-        return ed
-
 
 def element_grid_coordinates(mesh, shape, affine):
     """The coordinates (3, n_elements) of the baricenters of the elements in a grid of the
@@ -1809,7 +1563,16 @@ def element_grid_coordinates(mesh, shape, affine):
     return coords
 
 
-def _node_to_elements(node_list, nr_nodes, nodes=None):
+def node_adjacency(faces, nr_nodes):
+    """Boolean (nr_nodes x nr_nodes) CSR matrix of the nodes joined by an edge of the zero-based triangles."""
+    rows = faces[:, [0, 0, 1, 1, 2, 2]].ravel()
+    columns = faces[:, [1, 2, 0, 2, 0, 1]].ravel()
+    adjacency = scipy.sparse.csr_matrix((np.ones(rows.size, dtype=bool), (rows, columns)), shape=(nr_nodes, nr_nodes))
+    adjacency.sum_duplicates()
+    return adjacency
+
+
+def node_to_elements(node_list, nr_nodes, nodes=None):
     """For an element-by-node array of zero-based node numbers, the elements of each
     node in ascending order: those of node n are elements[ptr[n] : ptr[n + 1]].
     Restricted to the given nodes if any, as sorting all of them takes seconds."""
@@ -1846,10 +1609,10 @@ def _sort_rows(rows):
 def _hash_rows(array, mult=1000003, dtype=np.uint64):
     # Based on CPython's tuple hash
     mult = dtype(mult)
-    sorted = np.sort(array, axis=1).astype(dtype)
-    hash_array = 0x345678 * np.ones(array.shape[0], dtype=dtype)
+    sorted_rows = np.sort(array, axis=1).astype(dtype)
+    hash_array = np.full(array.shape[0], 0x345678, dtype=dtype)
     for i in reversed(range(array.shape[1])):
-        hash_array = np.bitwise_xor(hash_array, sorted[:, i]) * mult
+        hash_array = np.bitwise_xor(hash_array, sorted_rows[:, i]) * mult
         mult += dtype(82520 + i + i)
     hash_array += dtype(97531)
     hash_array[hash_array == -1] = np.array(-2).astype(dtype)

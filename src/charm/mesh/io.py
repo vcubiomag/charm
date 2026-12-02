@@ -34,102 +34,50 @@ _NODES_PER_UNREADABLE_ELEMENT = dict(
 )
 
 
-def read_msh(fn, m=None):
+def read_msh(fn):
     """Read a gmsh v2 '.msh' file.
 
     Parameters
     ------------
     fn: str
         File name
-    m: charm.mesh.msh.Msh (optional)
-        Mesh to fill in. A new one is created if unset.
 
     Returns
     --------
     msh: charm.mesh.msh.Msh
         Mesh structure
     """
-    if m is None:
-        m = Msh()
-
     fn = os.path.expanduser(fn)
-
-    if not os.path.isfile(fn):
-        raise OSError(fn + " not found")
-
-    version_number = _find_mesh_version(fn)
-    if version_number == 2:
-        m = _read_msh_2(fn, m)
-
-    elif version_number == 4:
-        raise OSError(f"Can not read Mesh with file version : {version_number}")
-
-    else:
-        raise OSError(f"Unrecgnized Mesh file version : {version_number}")
-
-    return m
-
-
-def _find_mesh_version(fn):
-    if not os.path.isfile(fn):
-        raise OSError(fn + " not found")
-
-    with open(fn, "rb") as f:
-        first_line = f.readline().decode()
-        if not first_line.startswith("$MeshFormat"):
-            raise OSError(fn, "must start with $MeshFormat")
-
-        version_number, file_type, data_size = f.readline().decode().split()
-        version_number = int(version_number[0])
-        file_type = int(file_type)
-        data_size = int(data_size)
-    return version_number
-
-
-def _read_msh_2(fn, m):
+    m = Msh()
     m.fn = fn
 
     with open(fn, "rb") as f:
-        first_line = f.readline()
-        if not first_line.startswith(b"$MeshFormat"):
-            raise OSError(fn, "must start with $MeshFormat")
+        if not f.readline().startswith(b"$MeshFormat"):
+            raise ValueError(f"{fn} must start with $MeshFormat")
 
-        version_number, file_type, data_size = f.readline().decode().strip().split()
-        version_number = int(version_number[0])
-        file_type = int(file_type)
-        data_size = int(data_size)
+        version, file_type, data_size = f.readline().decode().split()
+        if not version.startswith("2"):
+            raise ValueError(f"{fn} has version {version}, only version 2 meshes can be read")
+        if file_type not in ("0", "1"):
+            raise ValueError(f"{fn} has an unknown file type: {file_type}")
+        binary = file_type == "1"
+        if data_size != "8":
+            raise ValueError(f"{fn} must store doubles (data size 8), not data size {data_size}")
 
-        if version_number != 2:
-            raise OSError("Can only handle v2 meshes")
-
-        if file_type == 1:
-            binary = True
-        elif file_type == 0:
-            binary = False
-        else:
-            raise OSError(f"File_type not recognized: {file_type}")
-
-        if data_size != 8:
-            raise OSError(f"data_size should be double (8), i'm reading: {data_size}")
-
-        if binary:
-            endianness = struct.unpack("i", f.readline()[:4])[0]
-        else:
-            endianness = 1
-
-        if endianness != 1:
-            raise OSError("endianness is not 1, is the endian order wrong?")
+        if binary and struct.unpack("i", f.readline()[:4])[0] != 1:
+            raise ValueError(f"{fn} was written with a different byte order")
 
         if not f.readline().startswith(b"$EndMeshFormat"):
-            raise OSError(fn + " expected $EndMeshFormat")
+            raise ValueError(f"{fn}: expected $EndMeshFormat")
 
-        while not f.readline().startswith(b"$Nodes"):
-            continue
+        # Skip optional sections such as $PhysicalNames
+        for line in f:
+            if line.startswith(b"$Nodes"):
+                break
+        else:
+            raise ValueError(f"{fn} has no $Nodes section")
 
-        try:
-            node_nr = int(f.readline().decode().strip())
-        except ValueError as e:
-            raise OSError(fn + " something wrong with Line 5 - should be a number") from e
+        node_nr = int(f.readline())
 
         if binary:
             dt = np.dtype([("id", np.int32), ("coord", np.float64, 3)])
@@ -149,21 +97,16 @@ def _read_msh_2(fn, m):
             node_coord = rows[:, 1:]
 
         if not np.all(node_number == np.arange(1, node_nr + 1)):
-            warnings.warn("Mesh file with discontinuos nodes, things can fail unexpectedly")
+            warnings.warn("Mesh file with discontinuous nodes, things can fail unexpectedly", stacklevel=2)
         m.nodes.node_coord = node_coord
 
         if not f.readline().startswith(b"$EndNodes"):
-            raise OSError(fn + " expected $EndNodes after reading " + str(node_nr) + " nodes")
+            raise ValueError(f"{fn}: expected $EndNodes after reading {node_nr} nodes")
 
         if not f.readline().startswith(b"$Elements"):
-            raise OSError(fn, "expected line with $Elements")
+            raise ValueError(f"{fn}: expected $Elements")
 
-        try:
-            elm_nr = int(f.readline().decode().strip())
-        except ValueError as e:
-            raise OSError(
-                fn + " something wrong when reading number of elements (line after $Elements)- should be a number"
-            ) from e
+        elm_nr = int(f.readline())
 
         elm_number = np.empty(elm_nr, dtype="int32")
         m.elm.elm_type = np.empty(elm_nr, dtype="int32")
@@ -186,7 +129,7 @@ def _read_msh_2(fn, m):
                     m.elm.tag2[block] = tmp[:, 2]
                     m.elm.node_number_list[block, :n_nodes] = tmp[:, 3:]
                 else:
-                    warnings.warn(f"element of type {elm_type} cannot be read, ignoring it")
+                    warnings.warn(f"element of type {elm_type} cannot be read, ignoring it", stacklevel=2)
                     np.fromfile(f, "int32", nr * (3 + _NODES_PER_UNREADABLE_ELEMENT[elm_type]))
                     read[block] = False
                 current_element += nr
@@ -203,7 +146,7 @@ def _read_msh_2(fn, m):
                     m.elm.node_number_list[ii, : _NODES_PER_ELEMENT[elm_type]] = [int(i) for i in line[5:]]
                 else:
                     read[ii] = False
-                    warnings.warn(f"element of type {elm_type} cannot be read, ignoring it")
+                    warnings.warn(f"element of type {elm_type} cannot be read, ignoring it", stacklevel=2)
 
         elm_number = elm_number[read]
         m.elm.elm_type = m.elm.elm_type[read]
@@ -212,14 +155,12 @@ def _read_msh_2(fn, m):
         m.elm.node_number_list = m.elm.node_number_list[read]
 
         if not np.all(elm_number == np.arange(1, m.elm.nr + 1)):
-            warnings.warn("Changing element numbering")
+            warnings.warn("Changing element numbering", stacklevel=2)
             elm_number = np.arange(1, m.elm.nr + 1)
 
-        line = f.readline()
-        if b"$EndElements" not in line:
-            line = f.readline()
-            if b"$EndElements" not in line:
-                raise OSError(fn + " expected $EndElements after reading " + str(m.elm.nr) + " elements. Read " + line)
+        # Binary element data may be followed by a line feed
+        if b"$EndElements" not in f.readline() and b"$EndElements" not in f.readline():
+            raise ValueError(f"{fn}: expected $EndElements after reading {m.elm.nr} elements")
 
     m.compact_ordering(node_number)
     return m
@@ -242,8 +183,7 @@ def write_msh(msh, file_name=None, mode="binary"):
 
     fn = msh.fn
 
-    if fn[0] == "~":
-        fn = os.path.expanduser(fn)
+    fn = os.path.expanduser(fn)
 
     if mode not in ["ascii", "binary"]:
         raise ValueError("Only 'ascii' and 'binary' are allowed")
@@ -276,10 +216,7 @@ def write_msh(msh, file_name=None, mode="binary"):
         f.write(f"{msh.elm.nr}\n".encode("ascii"))
         is_written = np.isin(msh.elm.elm_type, list(_NODES_PER_ELEMENT))
         if not np.all(is_written):
-            raise OSError(
-                "ERROR: cant write meshes with elements of type",
-                np.unique(msh.elm.elm_type[~is_written]),
-            )
+            raise ValueError(f"Can't write elements of type {np.unique(msh.elm.elm_type[~is_written])}")
         elm_number = msh.elm.elm_number
         for elm_type in _WRITE_ORDER:
             idx = np.flatnonzero(msh.elm.elm_type == elm_type)
@@ -344,15 +281,13 @@ def read_gifti_surface(fn, element_tag: ElementTags | None = None):
     else:
         mesh_element_tag = ElementTags.UNKNOWN_SURFACE
 
-    mesh = make_surface_mesh(surface.vertices, surface.faces + 1, mesh_element_tag)
-    return mesh
+    return make_surface_mesh(surface.vertices, surface.faces + 1, mesh_element_tag)
 
 
 def write_gifti_surface(
     surface: cortech.Surface | Msh,
     fn,
     element_tag: ElementTags | None = None,
-    geometry=None,
 ):
     """Write a surface as a gifti file.
 
@@ -364,15 +299,13 @@ def write_gifti_surface(
         File name
     element_tag: ElementTags (optional)
         Stored as "ElementTag" metadata
-    geometry: optional
-        Geometry passed to cortech.Surface when surface is a Msh
     """
     match surface:
         case Msh():
             surface = surface.crop_mesh(elm_type=ElementTypes.TRIANGLE)
             vertices = surface.nodes.node_coord
             faces = surface.elm.node_number_list[:, :3] - 1
-            surface = cortech.Surface(vertices, faces, space="scanner", geometry=geometry)
+            surface = cortech.Surface(vertices, faces, space="scanner")
         case cortech.Surface():
             pass
         case _:
@@ -406,7 +339,7 @@ def read_medit(fn):
                 return line.strip()
         return ""
 
-    with open(fn, "r") as f:
+    with open(fn) as f:
         if not next_line(f).startswith("MeshVersionFormatted"):
             raise OSError("invalid mesh format")
         if next_line(f) != "Dimension 3":
@@ -442,16 +375,6 @@ def read_medit(fn):
         return Msh(nodes, elm)
 
 
-def load_subject_surfaces(sub_files: SubjectFiles, surface: str, subsampling: int | None = None) -> dict[str, Msh]:
-    """Load the surfaces of a subject, keyed by hemisphere.
-
-    Parameters
-    -----------
-    sub_files : charm.subject.SubjectFiles
-    surface : str
-        The surface to load (e.g., central).
-    subsampling : int | None
-        The subsampled surface to load. If None, load the full resolution surface.
-    """
-    # Leadfield simulations append the hemispheres in the order of SubjectFiles.hemispheres, so keep that order
-    return {h: read_gifti_surface(sub_files.get_surface(h, surface, subsampling)) for h in sub_files.hemispheres}
+def load_subject_surfaces(sub_files: SubjectFiles, surface: str) -> dict[str, Msh]:
+    """Load a surface (e.g., central) of a subject, keyed by hemisphere."""
+    return {h: read_gifti_surface(sub_files.get_surface(h, surface)) for h in sub_files.hemispheres}

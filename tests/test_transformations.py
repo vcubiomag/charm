@@ -40,15 +40,6 @@ def nonl_transfomation_reflex():
 
 
 @pytest.fixture
-def affine_transformation():
-    affine = np.array([[1, 0, 0, -1], [0, 1, 0, -1], [0, 0, 1, -1], [0, 0, 0, 1]], dtype=float)
-
-    target_affine = np.array([[1, 0, 0, -6], [0, 1, 0, -6], [0, 0, 1, -6], [0, 0, 0, 1]], dtype=float)
-    dim = [13, 13, 13]
-    return affine, target_affine, dim
-
-
-@pytest.fixture
 def nonl_transfomation_rotate():
     x, y, z = np.meshgrid(np.arange(-6, 7, 2), np.arange(-6, 7, 2), np.arange(-6, 7, 2), indexing="ij")
     nonl_transform = np.concatenate((-y[..., None], x[..., None], z[..., None]), axis=3).astype(float)
@@ -62,47 +53,6 @@ def nonl_transfomation_shear():
     nonl_transform = np.concatenate((-y[..., None], x[..., None], z[..., None]), axis=3).astype(float)
     affine = np.array([[1, 0, 0, -6], [0, 1, 0, -6], [0, 0, 1, -6], [0, 0, 0, 1]], dtype=float)
     return nonl_transform, affine
-
-
-@pytest.fixture
-def nonl_large_rotate():
-    x, y, z = np.meshgrid(
-        np.linspace(-120, 120, 10),
-        np.linspace(-120, 120, 10),
-        np.linspace(-120, 120, 10),
-        indexing="ij",
-    )
-    nonl_transform = np.concatenate((-y[..., None], x[..., None], z[..., None]), axis=3).astype(float)
-    s = 240 / 9.0
-    affine = np.array([[s, 0, 0, -120], [0, s, 0, -120], [0, 0, s, -120], [0, 0, 0, 1]], dtype=float)
-    return nonl_transform, affine
-
-
-@pytest.fixture
-def affine_rotate():
-    affine = np.array([[0, -1, 0, 1], [1, 0, 0, -1], [0, 0, 1, -1], [0, 0, 0, 1]], dtype=float)
-
-    target_affine = np.array([[1, 0, 0, -6], [0, 1, 0, -6], [0, 0, 1, -6], [0, 0, 0, 1]], dtype=float)
-    dim = [13, 13, 13]
-    return affine, target_affine, dim
-
-
-@pytest.fixture
-def affine_reflex():
-    affine = np.array([[-1, 0, 0, 1], [0, 1, 0, -1], [0, 0, 1, -1], [0, 0, 0, 1]], dtype=float)
-
-    target_affine = np.array([[1, 0, 0, -6], [0, 1, 0, -6], [0, 0, 1, -6], [0, 0, 0, 1]], dtype=float)
-    dim = [13, 13, 13]
-    return affine, target_affine, dim
-
-
-@pytest.fixture
-def shear():
-    affine = np.array([[0, -2, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], dtype=float)
-
-    target_affine = np.array([[1, 0, 0, -6], [0, 1, 0, -6], [0, 0, 1, -6], [0, 0, 0, 1]], dtype=float)
-    dim = [13, 13, 13]
-    return affine, target_affine, dim
 
 
 class TestNonlTransformVolume:
@@ -139,15 +89,6 @@ class TestNonlTransformVolume:
         assert np.allclose(image[0][..., 1], transformed[-2:0:-1, 1:-1, 1:-1, 1])
         assert np.allclose(image[0][..., 2], transformed[-2:0:-1, 1:-1, 1:-1, 2])
 
-        transformed = transformations.volumetric_nonlinear(
-            image,
-            nonl_transfomation_reflex,
-            inverse_deformation=nonl_transfomation_reflex,
-        )
-        assert np.allclose(image[0][..., 0], -transformed[-2:0:-1, 1:-1, 1:-1, 0])
-        assert np.allclose(image[0][..., 1], transformed[-2:0:-1, 1:-1, 1:-1, 1])
-        assert np.allclose(image[0][..., 2], transformed[-2:0:-1, 1:-1, 1:-1, 2])
-
     def test_nonl_rotate(self, image, nonl_transfomation_rotate):
         transformed = transformations.volumetric_nonlinear(image, nonl_transfomation_rotate)
         assert np.allclose(
@@ -157,24 +98,6 @@ class TestNonlTransformVolume:
         assert np.allclose(
             image[0][..., 1][1::2, 1::2, 1::2],
             transformed[..., 1].transpose(1, 0, 2)[-2:0:-1, 1:-1, 1:-1],
-        )
-        assert np.allclose(
-            image[0][..., 2][1::2, 1::2, 1::2],
-            transformed[..., 2].transpose(1, 0, 2)[-2:0:-1, 1:-1, 1:-1],
-        )
-
-        inv = nonl_transfomation_rotate[0].copy()
-        inv[..., 1] *= -1
-        inv[..., 0] *= -1
-        inv = (inv, nonl_transfomation_rotate[1])
-        transformed = transformations.volumetric_nonlinear(image, nonl_transfomation_rotate, inverse_deformation=inv)
-        assert np.allclose(
-            -image[0][..., 0][1::2, 1::2, 1::2],
-            transformed[..., 1].transpose(1, 0, 2)[-2:0:-1, 1:-1, 1:-1],
-        )
-        assert np.allclose(
-            image[0][..., 1][1::2, 1::2, 1::2],
-            transformed[..., 0].transpose(1, 0, 2)[-2:0:-1, 1:-1, 1:-1],
         )
         assert np.allclose(
             image[0][..., 2][1::2, 1::2, 1::2],
@@ -194,82 +117,6 @@ class TestNonlTransformVolume:
         assert np.allclose(
             image[0][..., 2][1::2, ...],
             transformed[..., 2].transpose(1, 0, 2)[-5:3:-1, 1:-1, 1:-1],
-        )
-
-        inv = nonl_transfomation_shear[0].copy()
-        inv[..., 1] *= -0.5
-        inv[..., 0] *= -0.5
-        inv = (inv, nonl_transfomation_shear[1])
-        transformed = transformations.volumetric_nonlinear(
-            image,
-            nonl_transfomation_shear,
-            inverse_deformation=inv,
-            keep_vector_length=False,
-        )
-        assert np.allclose(
-            -0.5 * image[0][..., 0][1::2, ...],
-            transformed[..., 1].transpose(1, 0, 2)[-5:3:-1, 1:-1, 1:-1],
-        )
-        assert np.allclose(
-            image[0][..., 1][1::2, ...],
-            transformed[..., 0].transpose(1, 0, 2)[-5:3:-1, 1:-1, 1:-1],
-        )
-        assert np.allclose(
-            image[0][..., 2][1::2, ...],
-            transformed[..., 2].transpose(1, 0, 2)[-5:3:-1, 1:-1, 1:-1],
-        )
-
-        transformed = transformations.volumetric_nonlinear(
-            image,
-            nonl_transfomation_shear,
-            inverse_deformation=inv,
-            keep_vector_length=True,
-        )
-        assert np.allclose(
-            np.linalg.norm(image[0][1::2, ...], axis=3),
-            np.linalg.norm(transformed[1:-1, -5:3:-1, 1:-1], axis=3).transpose(1, 0, 2),
-        )
-
-
-class TestAffineTransfom:
-    def test_affine(self, image, affine_transformation):
-        transformed = transformations.volumetric_affine(
-            image,
-            affine_transformation[0],
-            affine_transformation[1],
-            affine_transformation[2],
-        )
-        assert np.allclose(image[0], transformed[2:, 2:, 2:])
-
-    def test_affine_reflex(self, image, affine_reflex):
-        transformed = transformations.volumetric_affine(image, affine_reflex[0], affine_reflex[1], affine_reflex[2])
-        assert np.allclose(image[0][..., 0], -transformed[-1:1:-1, 2:, 2:, 0])
-        assert np.allclose(image[0][..., 1], transformed[-1:1:-1, 2:, 2:, 1])
-        assert np.allclose(image[0][..., 2], transformed[-1:1:-1, 2:, 2:, 2])
-
-    def test_affine_shear(self, image, shear):
-        im = (image[0][..., 0], image[1])
-        transformed = transformations.volumetric_affine(im, shear[0], shear[1], shear[2])
-        assert np.allclose(image[0][-2:0:-2, :, :, 0].transpose(1, 0, 2), transformed[1:-1, 4:-4, 1:-1])
-
-        transformed = transformations.volumetric_affine(image, shear[0], shear[1], shear[2], keep_vector_length=False)
-        assert np.allclose(
-            -0.5 * image[0][-2:0:-2, :, :, 0].transpose(1, 0, 2),
-            transformed[1:-1, 4:-4, 1:-1, 1],
-        )
-        assert np.allclose(
-            image[0][-2:0:-2, :, :, 1].transpose(1, 0, 2),
-            transformed[1:-1, 4:-4, 1:-1, 0],
-        )
-        assert np.allclose(
-            image[0][-2:0:-2, :, :, 2].transpose(1, 0, 2),
-            transformed[1:-1, 4:-4, 1:-1, 2],
-        )
-
-        transformed = transformations.volumetric_affine(image, shear[0], shear[1], shear[2], keep_vector_length=True)
-        assert np.allclose(
-            np.linalg.norm(image[0][-2:0:-2, :, :, :], axis=3).transpose(1, 0, 2),
-            np.linalg.norm(transformed[1:-1, 4:-4, 1:-1], axis=3),
         )
 
 

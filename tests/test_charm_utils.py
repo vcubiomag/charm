@@ -105,7 +105,7 @@ def test_sanlm(tmpdir, testernie_nii):
     denoised_scan = tmpdir.mkdir("denoised").join("denoised.nii.gz")
     input_scan = nifti.load(testernie_nii)
     input_data = input_scan.get_fdata()
-    charm_utils._denoise_input_and_save(testernie_nii, denoised_scan)
+    charm_utils.denoise_input_and_save(testernie_nii, denoised_scan)
     output_scan = nifti.load(denoised_scan)
     output_data = output_scan.get_fdata()
     assert input_data.var() > output_data.var()
@@ -131,7 +131,7 @@ def test_mni_affine(tmpdir, testmni_nii):
         "intepolator": "b",
     }
     RAS2LPS = np.diag([-1, -1, 1, 1])
-    estimated_trans_mat = charm_utils._init_atlas_affine(str(trans_scan_name), testmni_nii, trans_settings)
+    estimated_trans_mat = charm_utils.init_atlas_affine(str(trans_scan_name), testmni_nii, trans_settings)
     np.testing.assert_allclose(trans_mat, RAS2LPS @ estimated_trans_mat @ RAS2LPS, atol=1e-2, rtol=1e-6)
 
 
@@ -152,7 +152,7 @@ def test_atlas_affine(tmpdir, testmni_nii, testtemplate_nii, testaffinemesh_msh)
         "neck_search_bounds": [0, 0],
         "downsampling_factor_affine": 1.0,
     }
-    charm_utils._register_atlas_to_input_affine(
+    charm_utils.register_atlas_to_input_affine(
         str(trans_scan_name),
         testtemplate_nii,
         testaffinemesh_msh,
@@ -185,7 +185,7 @@ def test_T1T2(tmpdir, testmni_nii):
     trans_affine = trans_mat @ input_scan.affine
     trans_mni = nib.Nifti1Image(input_scan.get_fdata(), trans_affine)
     nib.save(trans_mni, trans_scan_name)
-    charm_utils._registerT1T2(str(trans_scan_name), testmni_nii, str(registered_scan_name))
+    charm_utils.register_t1_t2(str(trans_scan_name), testmni_nii, str(registered_scan_name))
     reg_scan = nifti.load(str(registered_scan_name))
     assert (np.corrcoef(reg_scan.get_fdata().flatten(), trans_mni.get_fdata().flatten()))[0, 1] > 0.99
 
@@ -213,7 +213,7 @@ def test_segmentation(tmpdir, testcube_nii, testcubenoise_nii, testcubeatlas_pat
         "diagonal_covariances": False,
     }
 
-    param_estimates = charm_utils._estimate_parameters(
+    param_estimates = charm_utils.estimate_parameters(
         str(seg_dir),
         os.path.join(testcubeatlas_path, "template.nii.gz"),
         testcubeatlas_path,
@@ -347,7 +347,7 @@ def test_update_labeling_from_cortical_surfaces_():
 
     sm_labeling_orig = sm_labeling.copy()
 
-    charm_utils.update_labeling_from_cortical_surfaces_(
+    charm_utils.relabel_from_surface_masks(
         sm_labeling, fs_labeling, wm_surf_mask, gm_surf_mask, protect, tissue_mapping
     )
     with_protect = sm_labeling
@@ -355,7 +355,7 @@ def test_update_labeling_from_cortical_surfaces_():
     sm_labeling = sm_labeling_orig.copy()
 
     protect = {"gm_to_csf": [], "wm_to_gm": [], "gm_to_wm": [], "csf_to_gm": []}
-    charm_utils.update_labeling_from_cortical_surfaces_(
+    charm_utils.relabel_from_surface_masks(
         sm_labeling, fs_labeling, wm_surf_mask, gm_surf_mask, protect, tissue_mapping
     )
     without_protect = sm_labeling
@@ -370,7 +370,7 @@ def test_update_labeling_from_cortical_surfaces_():
     assert np.all(without_protect[gm_inside_white] == tissue_mapping["WM"])
     assert np.all(without_protect[csf_inside_white] == tissue_mapping["WM"])
 
-    # the surface masks are opened in `update_labeling_from_cortical_surfaces_`
+    # the surface masks are opened in `relabel_from_surface_masks`
     wm_surf_mask_open = ndimage.binary_opening(wm_surf_mask, iterations=1)
     gm_surf_mask_open = ndimage.binary_opening(gm_surf_mask, iterations=1)
 

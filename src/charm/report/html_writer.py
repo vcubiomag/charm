@@ -1,23 +1,20 @@
 """Write the HTML report after a charm run."""
 
+import base64
 import json
 import os
 
-from PIL import Image
-
 from charm.report import plotting
-from charm.report.brainsprite_helper import _get_im_data
 from charm.resources import config_file, templates
 from charm.settings import read_ini
 
-html_source = """
+_PAGE = """
 <!DOCTYPE html>
 
 <html lang="en">
 <head>
   <title>CHARM report</title>
   <meta charset="utf-8">
-  <title>Charm summary</title>
   <style>
   div {{
     max-width:1000px;
@@ -126,112 +123,38 @@ Denmark
 """
 
 
-def _explode_nested_list(x, output=None):
-    if output is None:
-        output = []
-
-    for i in x:
-        if isinstance(i, list):
-            _explode_nested_list(i, output)
-        else:
-            output.append(i)
-
-    return output
-
-
-def _is_primitive(x):
-    try:
-        iter(x)
-        return False
-    except TypeError:
-        primitive_types = (int, float, str, bool)
-        return isinstance(x, primitive_types)
-
-
-def _walk_through_dict_recursively(dict1, dict2, diff_dict=None):
-    """Return the entries of dict1 that differ from dict2. Lists compare as sets of their flattened items."""
-    if diff_dict is None:
-        diff_dict = {}
-
-    for key1, key2 in zip(dict1, dict2):
-        if isinstance(dict1[key1], dict) and isinstance(dict2[key2], dict):
-            if dict1[key1] == dict2[key2]:
-                continue
-
-            else:
-                diff_dict[key1] = {}
-                _walk_through_dict_recursively(dict1[key1], dict2[key2], diff_dict[key1])
-
-        elif (not isinstance(dict1[key1], dict) and isinstance(dict2[key2], dict)) or (
-            isinstance(dict1[key1], dict) and not isinstance(dict2[key2], dict)
-        ):
-            diff_dict[key1] = dict1[key1]
-            continue
-
-        elif isinstance(dict1[key1], list) and isinstance(dict2[key2], list):
-            flat_list1 = _explode_nested_list(dict1[key1])
-            flat_list2 = _explode_nested_list(dict2[key2])
-
-            if set(flat_list1) == set(flat_list2):
-                continue
-            else:
-                diff_dict[key1] = dict1[key1]
-
-        elif (isinstance(dict1[key1], list) and not isinstance(dict2[key2], list)) or (
-            not isinstance(dict1[key1], list) and isinstance(dict2[key2], list)
-        ):
-            diff_dict[key1] = dict1[key1]
-
-        elif _is_primitive(dict1[key1]) and _is_primitive(dict2[key2]):
-            if dict1[key1] == dict2[key2]:
-                continue
-            else:
-                diff_dict[key1] = dict1[key1]
-
-        else:
-            continue
-
-    return diff_dict
+def _settings_diff(settings, defaults):
+    """The entries of settings that are missing from defaults or differ from them."""
+    diff = {}
+    for key, value in settings.items():
+        default = defaults.get(key)
+        if isinstance(value, dict) and isinstance(default, dict):
+            if nested := _settings_diff(value, default):
+                diff[key] = nested
+        elif value != default:
+            diff[key] = value
+    return diff
 
 
 def _get_settings_string(sub_ini, charm_ini):
     """Describe as HTML the settings in sub_ini that differ from charm_ini."""
-    sub_settings = read_ini(sub_ini)
-    charm_settings = read_ini(charm_ini)
-    diff_dict = _walk_through_dict_recursively(sub_settings, charm_settings)
-
-    if not bool(diff_dict):
-        settings_text = "using the standard settings listed in the charm.ini file.<br><br>"
-    else:
-        settings_text = "using custom settings for the following fields <br><br>"
-        settings_text += json.dumps(diff_dict, indent=4)
-        settings_text += " <br><br>"
-        settings_text = settings_text.replace("\n", "\n<br>")
-
-    return settings_text
+    diff = _settings_diff(read_ini(sub_ini), read_ini(charm_ini))
+    if not diff:
+        return "using the standard settings listed in the charm.ini file.<br><br>"
+    return (
+        "using custom settings for the following fields <br><br>" + json.dumps(diff, indent=4) + " <br><br>"
+    ).replace("\n", "\n<br>")
 
 
 def write_report(sub_files):
     """Write the HTML report of the subject in sub_files."""
-    im = Image.open(templates.report_logo)
-    imdata = "data:image/webp;base64," + _get_im_data(im)
-
-    t1_text = "Charm was run on a T1-weighted scan"
-    t1_t2_text = "Charm was run on a combination of T1- and T2-weighted scans"
-
-    parse_dict = {}
-    if not os.path.exists(sub_files.T2_reg):
-        parse_dict["scan_text"] = t1_text
-    else:
-        parse_dict["scan_text"] = t1_t2_text
-
-    parse_dict["simnibs_fig"] = imdata
-
-    settings_dif = _get_settings_string(sub_files.settings, config_file("charm.ini"))
-    parse_dict["settings_text"] = settings_dif
-
-    html_parsed = html_source.format(**parse_dict)
+    logo = base64.b64encode(templates.report_logo.read_bytes()).decode("ascii")
+    page = _PAGE.format(
+        scan_text="Charm was run on a combination of T1- and T2-weighted scans"
+        if os.path.exists(sub_files.T2_reg)
+        else "Charm was run on a T1-weighted scan",
+        simnibs_fig=f"data:image/png;base64,{logo}",
+        settings_text=_get_settings_string(sub_files.settings, config_file("charm.ini")),
+    )
     with open(sub_files.summary_report, "w") as f:
-        f.write(html_parsed)
-
-    plotting.write(sub_files, templates)
+        f.write(plotting.viewer(sub_files, page))

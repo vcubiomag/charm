@@ -7,6 +7,7 @@ import h5py
 import numpy as np
 import scipy.sparse
 import scipy.sparse.linalg
+import scipy.stats
 import torch
 from scipy.spatial import KDTree
 
@@ -15,6 +16,7 @@ from charm.mesh.element_tags import ElementTags
 from charm.mesh.io import write_gifti_surface
 from charm.resources import templates
 from charm.subject import SubjectFiles
+from charm.utils.timing import format_time
 
 
 @dataclass(frozen=True)
@@ -54,7 +56,7 @@ def spherical_registration(m2m: SubjectFiles, hemi: str):
         m2m.get_surface(hemi, "sphere"),
         element_tag=ElementTags.from_surface_file_name("sphere", hemi),
     )
-    logger.info(f"Generating sphere ({hemi}) : {_elapsed(start)}")
+    logger.info(f"Generating sphere ({hemi}) : {format_time(time.perf_counter() - start)}")
 
     logger.info(f"Registering sphere ({hemi})")
     start = time.perf_counter()
@@ -64,7 +66,7 @@ def spherical_registration(m2m: SubjectFiles, hemi: str):
         m2m.get_surface(hemi, "sphere.reg"),
         element_tag=ElementTags.from_surface_file_name("sphere.reg", hemi),
     )
-    logger.info(f"Registering sphere ({hemi}) : {_elapsed(start)}")
+    logger.info(f"Registering sphere ({hemi}) : {format_time(time.perf_counter() - start)}")
 
 
 def template_sphere(white: cortech.Surface, hemi: str) -> np.ndarray:
@@ -101,8 +103,9 @@ def register_sphere(
     reference_area = _signed_areas(x, faces)
     target_sphere = _unit(target_sphere)
     for level in _LEVELS:
-        moving = _zscore(np.stack([surface_diffusion(features[n], level.sigma) for n in level.features], 1))
-        fixed = _zscore(np.stack([target_diffusion(target_features[n], level.sigma) for n in level.features], 1))
+        moving = np.stack([surface_diffusion(features[n], level.sigma) for n in level.features], 1)
+        fixed = np.stack([target_diffusion(target_features[n], level.sigma) for n in level.features], 1)
+        moving, fixed = scipy.stats.zscore(moving), scipy.stats.zscore(fixed)
         control = torch.tensor(_fibonacci_sphere(level.n_control), dtype=torch.float32)
         x = _fit_warp(
             x,
@@ -241,11 +244,3 @@ def _fibonacci_sphere(n: int) -> np.ndarray:
 
 def _unit(x: np.ndarray) -> np.ndarray:
     return x / np.linalg.norm(x, axis=1, keepdims=True)
-
-
-def _zscore(x: np.ndarray) -> np.ndarray:
-    return (x - x.mean(0)) / x.std(0)
-
-
-def _elapsed(start: float) -> str:
-    return time.strftime("%H:%M:%S", time.gmtime(time.perf_counter() - start))

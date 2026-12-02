@@ -34,7 +34,7 @@ class ProbabilisticAtlas:
         if k is not None:
             collection.k = k
 
-        if transform:
+        if transform is not None:
             collection.transform(transform)
         else:
             transform = gems.KvlTransform(np.eye(4))

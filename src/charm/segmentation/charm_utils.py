@@ -37,7 +37,7 @@ from charm.utils.morphology import (
 from charm.utils.transformations import resample_vol
 
 
-def _register_atlas_to_input_affine(
+def register_atlas_to_input_affine(
     T1,
     template_file_name,
     affine_mesh_collection_name,
@@ -54,17 +54,15 @@ def _register_atlas_to_input_affine(
     k_values=(20.0, 10.0, 5.0),
 ):
     scales = init_atlas_settings["affine_scales"]
-    thetas = init_atlas_settings["affine_rotations"]
     horizontal_shifts = init_atlas_settings["affine_horizontal_shifts"]
     vertical_shifts = init_atlas_settings["affine_vertical_shifts"]
-    thetas_rad = [theta * np.pi / 180 for theta in thetas]
     neck_search_bounds = init_atlas_settings["neck_search_bounds"]
     ds_factor = init_atlas_settings["downsampling_factor_affine"]
 
     affine = AffineRegistration(T1, affine_mesh_collection_name, template_file_name)
 
     options = InitializationOptions(
-        pitch_angles=thetas_rad,
+        pitch_angles=np.deg2rad(init_atlas_settings["affine_rotations"]).tolist(),
         scales=scales,
         scaling_center=scaling_center,
         horizontal_table_shifts=horizontal_shifts,
@@ -96,7 +94,7 @@ def _register_atlas_to_input_affine(
         logger.info("Template registration summary.")
         logger.info(
             f"Number of Iterations: {optimization_summary['numberOfIterations']:d}, "
-            f"Cost: {optimization_summary['cost']:f}\n"
+            f"Cost: {optimization_summary['cost']:f}"
         )
 
     if not noneck:
@@ -121,17 +119,14 @@ def _register_atlas_to_input_affine(
     shutil.copy(mesh_level2, os.path.join(directory, "atlas_level2.h5"))
 
 
-def _denoise_input_and_save(input_name, output_name):
-    input_raw = nifti.load(input_name)
-    img = input_raw.get_fdata()
+def denoise_input_and_save(input_name, output_name):
+    image = nifti.load(input_name)
     # Some images have an extra unit dimension
-    img = img.squeeze()
-    img_smoothed = sanlm(img, 3, 1)
-    output_smoothed = nib.Nifti1Image(img_smoothed, input_raw.affine)
-    nifti.save(output_smoothed, output_name)
+    denoised = sanlm(image.get_fdata().squeeze(), 3, 1)
+    nifti.save(nib.Nifti1Image(denoised, image.affine), output_name)
 
 
-def _init_atlas_affine(t1_scan, mni_template, affine_settings):
+def init_atlas_affine(t1_scan, mni_template, affine_settings):
     registerer = gems.KvlAffineRegistration(
         affine_settings["translation_scale"],
         affine_settings["max_iter"],
@@ -152,7 +147,7 @@ def _init_atlas_affine(t1_scan, mni_template, affine_settings):
     return np.linalg.inv(trans_mat)
 
 
-def _estimate_parameters(
+def estimate_parameters(
     path_to_segment_folder,
     template_coregistered_name,
     path_to_atlas_folder,
@@ -192,12 +187,12 @@ def _estimate_parameters(
     samseg.fit_model()
 
     for level, item in enumerate(samseg.optimization_summary):
-        logger.info(f"atlasRegistrationLevel{level:d} {item['numberOfIterations']:d} {item['perVoxelCost']:f}\n")
+        logger.info(f"atlasRegistrationLevel{level:d} {item['numberOfIterations']:d} {item['perVoxelCost']:f}")
 
     return samseg.fitted_model(parameter_filename)
 
 
-def _post_process_segmentation(
+def post_process_segmentation(
     bias_corrected_image_names,
     tissue_settings,
     csf_factor,
@@ -340,9 +335,10 @@ def _morphological_operations(label_img, upper_part, simnibs_tissues):
     compact bone."""
     se = ndimage.generate_binary_structure(3, 3)
     se_n = ndimage.generate_binary_structure(3, 1)
+    tissues = {**simnibs_tissues, "BG": 0}
     unass = np.zeros_like(label_img, dtype=bool)
-    brain_csf = _clean_brain(label_img, simnibs_tissues, unass, se, se_n)
-    bone, skull_outer, dil = _get_skull(label_img, brain_csf, simnibs_tissues, se_n)
+    brain_csf = _clean_brain(label_img, tissues, unass, se, se_n)
+    bone, skull_outer, dil = _get_skull(label_img, brain_csf, tissues, se_n)
     # Protect thin areas that would be removed by erosion
     bone_thickness = calc_thickness(dil)
 
@@ -353,31 +349,31 @@ def _morphological_operations(label_img, upper_part, simnibs_tissues):
     del bone, dil
 
     logger.info("Cleaning tissues")
-    _clean_veins(label_img, unass, simnibs_tissues, se_n)
-    _clean_eyes(label_img, unass, simnibs_tissues, se_n)
-    _clean_muscles(label_img, unass, simnibs_tissues)
-    _clean_scalp(label_img, unass, skull_outer, simnibs_tissues, se_n)
+    _clean_veins(label_img, unass, tissues, se_n)
+    _clean_eyes(label_img, unass, tissues, se_n)
+    _clean_muscles(label_img, unass, tissues)
+    _clean_scalp(label_img, unass, skull_outer, tissues, se_n)
 
     logger.info("Labeling unassigned voxels")
     # The labeling is uint16, so code the unassigned voxels as 2**16 - 2
     label_unassign = 65534
     label_img[unass] = label_unassign
-    simnibs_tissues["BG"] = 0
-    label_img = label_unassigned_elements(label_img, label_unassign, list(simnibs_tissues.values()) + [label_unassign])
+    label_img = label_unassigned_elements(label_img, label_unassign, [*tissues.values(), label_unassign])
 
     logger.info("Ensuring CSF between gray matter and skull/blood")
-    _ensure_csf(label_img, simnibs_tissues, upper_part)
+    _ensure_csf(label_img, tissues, upper_part)
 
     logger.info("Ensuring that the outer skull is compact bone")
-    _ensure_skull(label_img, simnibs_tissues)
+    _ensure_skull(label_img, tissues)
 
     return label_img
 
 
 def generate_gaussian_kernel(i, ndim, sigma=1, zero_center=False):
     """Generate a gaussian kernel of size `i` in `ndim` dimensions."""
-    assert i % 2 == 1, "Window size must be odd"
-    center = ndim * (np.floor(i / 2).astype(int),)
+    if i % 2 == 0:
+        raise ValueError("Window size must be odd")
+    center = ndim * (i // 2,)
     kernel = np.zeros(ndim * (i,), dtype=np.float32)
     kernel[center] = 1
     kernel = gaussian_filter(kernel, sigma)
@@ -418,7 +414,7 @@ def label_unassigned_elements(label_arr, label_unassign, labels=None, window_siz
     # arrays
     labeling = label_arr.T if label_arr.flags["F_CONTIGUOUS"] else label_arr
 
-    pad_width = np.floor(window_size / 2).astype(int)
+    pad_width = window_size // 2
     kernel = generate_gaussian_kernel(window_size, labeling.ndim, zero_center=True)
     window = kernel.shape
     kernel = kernel.ravel()
@@ -426,14 +422,11 @@ def label_unassigned_elements(label_arr, label_unassign, labels=None, window_siz
     labels = np.unique(labeling) if labels is None else np.unique(labels)
     labels = labels.astype(labeling.dtype)
     n_labels = labels.size
-    assert label_unassign in labels, "`label_unassign` is not in the provided `labels`!"
-
-    if ignore_labels is None:
-        ignore_labels = [label_unassign]
-    else:
-        assert all(i in labels for i in ignore_labels)
-        ignore_labels = ignore_labels.copy()
-        ignore_labels = ignore_labels + [label_unassign]  # avoid inplace
+    if label_unassign not in labels:
+        raise ValueError("`label_unassign` is not in the provided `labels`")
+    if ignore_labels is not None and not np.isin(ignore_labels, labels).all():
+        raise ValueError("`ignore_labels` has labels that are not in `labels`")
+    ignore_labels = [*([] if ignore_labels is None else ignore_labels), label_unassign]
 
     # Map the labels to a contiguous range (e.g. [0, 1, 2, 3], not [0, 1, 10, 15])
     is_continuous_labels = labels[-1] - labels[0] + 1 == n_labels
@@ -484,9 +477,7 @@ def label_unassigned_elements(label_arr, label_unassign, labels=None, window_siz
 
     if not is_continuous_labels:
         labeling = labels[labeling]
-    labeling = labeling.T if label_arr.flags["F_CONTIGUOUS"] else labeling
-
-    return labeling
+    return labeling.T if label_arr.flags["F_CONTIGUOUS"] else labeling
 
 
 def _get_largest_components(vol, se, vol_limit=0, num_limit=-1):
@@ -523,7 +514,7 @@ def _get_largest_components(vol, se, vol_limit=0, num_limit=-1):
     return is_retained[vol_lbl]
 
 
-def _registerT1T2(fixed_image, moving_image, output_image):
+def register_t1_t2(fixed_image, moving_image, output_image):
     registerer = gems.KvlRigidRegistration()
     registerer.read_images(fixed_image, moving_image)
     registerer.initialize_transform()
@@ -531,19 +522,13 @@ def _registerT1T2(fixed_image, moving_image, output_image):
     registerer.write_out_result(output_image)
 
     # Registration writes doubles. Cast to float32 and copy the header of the fixed image.
-    if os.path.exists(output_image):
-        T2_reg = nifti.load(output_image)
-        fixed_tmp = nifti.load(fixed_image)
-        T2_data = T2_reg.get_fdata().astype(np.float32)
-        T2_im = nib.Nifti1Image(T2_data, fixed_tmp.affine)
-        nifti.save(T2_im, output_image)
+    registered = nifti.load(output_image).get_fdata(dtype=np.float32)
+    nifti.save(nib.Nifti1Image(registered, nifti.load(fixed_image).affine), output_image)
 
 
 def read_freesurfer_lut(filename):
-    value, label, r, g, b, a = np.loadtxt(filename, dtype=str, unpack=True)
-    value = value.astype(int)
-    ctab = np.stack((r, g, b, a), axis=1).astype(int)
-    return value, label, ctab
+    value, name, r, g, b, a = np.loadtxt(filename, dtype=str, unpack=True)
+    return value.astype(int), name, np.stack((r, g, b, a), axis=1).astype(int)
 
 
 def update_labeling_from_cortical_surfaces(
@@ -591,7 +576,7 @@ def update_labeling_from_cortical_surfaces(
     pial = pial["lh"].join_mesh(pial["rh"])
     pial_surf_mask = mask_from_surface(pial.nodes[:], pial.elm[:, :3] - 1, sm_label_img.affine, sm_label_img.shape)
 
-    sm_label_data = update_labeling_from_cortical_surfaces_(
+    sm_label_data = relabel_from_surface_masks(
         sm_label_data,
         fs_label_data,
         white_surf_mask,
@@ -604,7 +589,7 @@ def update_labeling_from_cortical_surfaces(
     nifti.save(sm_label_img_updated, m2m.tissue_labeling_upsampled)
 
 
-def update_labeling_from_cortical_surfaces_(
+def relabel_from_surface_masks(
     label_image: npt.NDArray,
     protect_labeling: npt.NDArray,
     white_surf_mask: npt.NDArray,

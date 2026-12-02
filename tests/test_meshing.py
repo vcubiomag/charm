@@ -316,7 +316,7 @@ class TestRelabelSpikes:
         m.elm.tag2[9033] = 3
         m.elm.tag1[8343] = 2
         m.elm.tag2[8343] = 2
-        _faces, _tet_faces, adj_tets = m.elm._get_tet_faces_and_adjacent_tets()
+        _faces, _tet_faces, adj_tets = m.elm.tet_faces_and_neighbors()
         m = meshing.update_tag_from_label_img(m, adj_tets, img, affine)
         assert np.all(m.elm.tag1 == tag_org)
         assert np.all(m.elm.tag2 == tag_org)
@@ -328,7 +328,7 @@ class TestRelabelSpikes:
         mesh.elm.tag2[9033] = 3
         mesh.elm.tag1[8343] = 2
         mesh.elm.tag2[8343] = 2
-        faces, tet_faces, adj_tets = mesh.elm._get_tet_faces_and_adjacent_tets()
+        faces, tet_faces, adj_tets = mesh.elm.tet_faces_and_neighbors()
         mesh = meshing.update_tag_from_tet_neighbors(mesh, faces, tet_faces, adj_tets, nr_iter=12)
         mesh = meshing.update_tag_from_surface(mesh, faces, tet_faces, adj_tets)
         assert np.all(mesh.elm.tag1 == sphere3_th.elm.tag1)
@@ -338,7 +338,7 @@ class TestRelabelSpikes:
         despiked = np.load(TESTDATA / "spikyblob_despiked.npy")
         assert np.any(spikyblob.elm.tag1 != despiked)
 
-        faces, tet_faces, adj_tets = spikyblob.elm._get_tet_faces_and_adjacent_tets()
+        faces, tet_faces, adj_tets = spikyblob.elm.tet_faces_and_neighbors()
         spikyblob = meshing.update_tag_from_tet_neighbors(spikyblob, faces, tet_faces, adj_tets, nr_iter=12)
         spikyblob2 = meshing.update_tag_from_surface(copy.deepcopy(spikyblob), faces, tet_faces, adj_tets)
         assert np.all(spikyblob2.elm.tag1 == despiked)

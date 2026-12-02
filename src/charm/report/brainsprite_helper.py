@@ -38,7 +38,6 @@ SOFTWARE.
 """
 
 import json
-import os
 from base64 import b64encode
 from io import BytesIO
 from string import Template
@@ -56,80 +55,33 @@ def mosaic(data):
     (M x nz) x (N x ny) with M and N roughly equal. Slices go row by row from
     top left to bottom right, and the last row is padded with empty slices.
     """
-    data = np.ascontiguousarray(data)
     nx, ny, nz = data.shape
     nrows = int(np.ceil(np.sqrt(nx)))
-    ncolumns = int(np.ceil(nx / float(nrows)))
+    ncolumns = int(np.ceil(nx / nrows))
 
-    mosaic = np.zeros((nrows * nz, ncolumns * ny))
+    tiles = np.zeros((nrows * nz, ncolumns * ny))
     for xx in range(nx):
-        row, column = np.unravel_index(xx, (nrows, ncolumns))
-        mosaic[row * nz : (row + 1) * nz, column * ny : (column + 1) * ny] = data[xx, :, ::-1].T
-    return mosaic
+        row, column = divmod(xx, ncolumns)
+        tiles[row * nz : (row + 1) * nz, column * ny : (column + 1) * ny] = data[xx, :, ::-1].T
+    return tiles
 
 
-def getRASdata(nii, returncoords=False):
-    """Return the data in near RAS orientation without reslicing.
-
-    Returns (data, affine), plus the world coordinates of every voxel when
-    returncoords is True.
-    """
-
-    orient = (("R", "A", "S"), ("L", "P", "I"))
-
-    axcodes = nib.aff2axcodes(nii.affine)
-    # -1 will indicate axis flip
-    orig_shape = nii.shape
-    flip = np.array([1, 1, 1])
-    order = [0, 1, 2]
-    for i in range(3):
-        order[i] = np.nonzero([ax == orient[0][i] for ax in axcodes])[0]
-        if len(order[i]) == 0:
-            order[i] = np.nonzero([ax == orient[1][i] for ax in axcodes])[0][0]
-            flip[i] = -1
-        else:
-            order[i] = order[i][0]
-
-    data = np.transpose(nii.dataobj, order)[:: flip[0], :: flip[1], :: flip[2]]
-    mincoord = np.array([0, 0, 0])
-    for i, o in enumerate(order):
-        if flip[i] < 0:
-            mincoord[o] = orig_shape[o] - 1
-    affine = nii.affine
-    affine[:3, 3] = affine[:3, :3] @ mincoord + affine[:3, 3]
-    aff = np.zeros((3, 3))
-    for i in range(3):
-        aff[order[i], i] = flip[i]
-
-    affine[:3, :3] = affine[:3, :3] @ aff[:3, :3]
-
-    if returncoords:
-        voxcoords = np.meshgrid(*[np.arange(s) for s in data.shape[:3]], indexing="ij")
-        worldcoords = affine[:3, :3] @ np.array(voxcoords).reshape(3, -1) + affine[:3, 3, None]
-        return (data, affine, worldcoords)
-    else:
-        return (data, affine)
+def _voxel_coordinates(affine, shape):
+    """The world coordinates (3, n_voxels) of every voxel of a grid."""
+    return affine[:3, :3] @ np.indices(shape, dtype=float).reshape(3, -1) + affine[:3, 3, None]
 
 
 def resample_world_iso(nii, maxsize=256, order=1):
-    corners = np.array(
-        np.meshgrid(
-            *[np.linspace(0, i, 2) for i in nii.shape]
-            + [
-                1,
-            ],
-            indexing="ij",
-        )
-    ).reshape(4, -1)
+    """Resample nii to an isotropic grid aligned with the world axes, at most maxsize voxels along each of them."""
+    corners = np.array(np.meshgrid(*[[0, n] for n in nii.shape[:3]], [1], indexing="ij")).reshape(4, -1)
     corners = (nii.affine @ corners)[:3]
-    bb = (np.min(corners, axis=1), np.max(corners, axis=1))
-    res = np.max(np.diff(bb, axis=0) / maxsize)
-    coord = np.meshgrid(*[np.arange(bb[0][i], bb[1][i], res) for i in range(3)], indexing="ij")
+    low, high = corners.min(axis=1), corners.max(axis=1)
+    res = np.max((high - low) / maxsize)
+    coord = np.meshgrid(*[np.arange(low[i], high[i], res) for i in range(3)], indexing="ij")
     data = resample_at_coords(nii, coord, coord[0].shape, order)
-    M = np.diag(res * np.ones(4))
-    M[3, 3] = 1
-    M[:3, 3] = bb[0]
-    return (data, M, coord)
+    affine = np.diag([res, res, res, 1.0])
+    affine[:3, 3] = low
+    return data, affine, coord
 
 
 def resample_at_coords(nii, coord, output_shape, order=1):
@@ -144,158 +96,81 @@ def niis_to_mosaic(niis, interpolation_order, maxsize=256):
     """Resample the volumes onto the grid of the first one and turn each into a mosaic.
 
     Volumes larger than maxsize voxels along any axis are resampled to an
-    isotropic grid. Returns (mosaics, shape of the common grid, affine).
+    isotropic grid. Otherwise the grid is the first volume's, reoriented
+    to RAS without resampling. Returns (mosaics, shape of the common grid, affine).
     """
     if np.max(niis[0].shape) > maxsize:
         data0, affine, coord = resample_world_iso(niis[0], order=interpolation_order[0], maxsize=maxsize)
-        data = np.zeros((len(niis),) + data0.shape)
-        data[0] = data0
-        for i in range(1, len(niis)):
-            data[i] = resample_at_coords(niis[i], coord, data[0].shape, order=interpolation_order[i])
     else:
-        is_equal = [True for i in range(len(niis))]
-        for i in range(1, len(niis)):
-            if not np.allclose(niis[0].affine, niis[i].affine):
-                is_equal[i] = False
-        if np.all(is_equal):
-            data0, affine = getRASdata(niis[0], returncoords=False)
+        canonical = nib.as_closest_canonical(niis[0])
+        data0, affine = np.asanyarray(canonical.dataobj), canonical.affine
+        coord = _voxel_coordinates(affine, data0.shape)
+
+    data = np.zeros((len(niis), *data0.shape))
+    data[0] = data0
+    for i in range(1, len(niis)):
+        if np.max(niis[0].shape) <= maxsize and np.allclose(niis[0].affine, niis[i].affine):
+            data[i] = np.asanyarray(nib.as_closest_canonical(niis[i]).dataobj)
         else:
-            data0, affine, coord = getRASdata(niis[0], returncoords=True)
-        data = np.zeros((len(niis),) + (data0.shape))
-        data[0] = data0
-        for i in range(1, len(niis)):
-            if is_equal[i]:
-                d, _ = getRASdata(niis[i])
-                data[i] = d
-            else:
-                data[i] = resample_at_coords(niis[i], coord, data.shape[1:], order=interpolation_order[i])
-    imgs = [mosaic(d) for d in data]
-    return (imgs, data[0].shape, affine)
+            data[i] = resample_at_coords(niis[i], coord, data0.shape, order=interpolation_order[i])
+    return [mosaic(d) for d in data], data0.shape, affine
 
 
-def _get_im_data(im, filename=None):
-    if filename is None:
-        sprite = BytesIO()
-        im.save(sprite, format="WebP", lossless=True, method=6)
-        sprite.seek(0)
-        data = b64encode(sprite.read()).decode("utf-8")
-        sprite.close()
-        return data
-    else:
-        im.save(filename, format="WebP", lossless=True, method=6)
+def _webp_base64(im):
+    buffer = BytesIO()
+    im.save(buffer, format="WebP", lossless=True, method=6)
+    return b64encode(buffer.getvalue()).decode("ascii")
 
 
-def form_brainsprite(
-    imgs,
-    shape,
-    affine,
-    template,
-    js_query_path,
-    brain_sprite_path,
-    names=None,
-    imgPath=None,
-    select=(0, 1),
-):
-    cfont = "#FFFFFF"
-    cbg = "#000000"
+def form_brainsprite(imgs, shape, affine, page, js_query_path, brain_sprite_path, names, select=(0, 1)):
+    """Fill the viewer placeholders of page with the sprites and scripts of brainsprite."""
+    slices = {"X": shape[0], "Y": shape[1], "Z": shape[2]}
     params = {
         "canvas": "3Dviewer",
         "sprite": "spriteImg",
-        "overlay": {
-            "sprite": "overlayImg",
-            "nbSlice": {"X": shape[0], "Y": shape[1], "Z": shape[2]},
-            "opacity": 1,
-        },
-        "nbSlice": {"X": shape[0], "Y": shape[1], "Z": shape[2]},
-        "colorBackground": cbg,
-        "colorFont": cfont,
+        "overlay": {"sprite": "overlayImg", "nbSlice": slices, "opacity": 1},
+        "nbSlice": slices,
+        "colorBackground": "#000000",
+        "colorFont": "#FFFFFF",
         "crosshair": True,
         "affine": affine.tolist(),
         "flagCoordinates": True,
         "title": None,
         "flagValue": False,
-        "numSlice": {"X": shape[0] // 2, "Y": shape[1] // 2, "Z": shape[2] // 2},
+        "numSlice": {axis: n // 2 for axis, n in slices.items()},
     }
 
-    if names is None:
-        names = [f"{i + 1}" for i in range(len(imgs))]
-
-    jsonv = dict.fromkeys(["params", "js_jquery", "js_brainsprite"])
-    data = []
-    dropd1 = []
-    dropd2 = []
-    for i, name in enumerate(names):
-        if imgPath is None:
-            data.append(
-                "".join(
-                    (
-                        f'<img id="{name}" class="hidden" src="data:image/webp;base64,',
-                        _get_im_data(imgs[i]),
-                        f'" alt="{name}" />\n',
-                    )
-                )
-            )
-        else:
-            fn = os.path.join(imgPath, f"{name}.webp")
-            _get_im_data(imgs[i], fn)
-            data.append(f'<img id="{name}" class="hidden" src="{fn}" alt="{name}" />\n')
-        if i == select[0]:
-            dropd1.append(f'<option selected value="img{i}">{name}</option>\n')
-        else:
-            dropd1.append(f'<option value="img{i}">{name}</option>\n')
-        if i == select[1]:
-            dropd2.append(f'<option selected value="img{i}">{name}</option>\n')
-        else:
-            dropd2.append(f'<option value="img{i}">{name}</option>\n')
-
-    jsonv["data_base64"] = "".join(data)
-    jsonv["dropdown1"] = "".join(dropd1)
-    jsonv["dropdown2"] = "".join(dropd2)
-    jsonv["params"] = params
-    jsonv["params"] = json.dumps(jsonv["params"])
+    def options(selected):
+        return "".join(
+            f'<option{" selected" if i == selected else ""} value="img{i}">{name}</option>\n'
+            for i, name in enumerate(names)
+        )
 
     with open(js_query_path) as f:
-        jsonv["js_jquery"] = f.read()
+        jquery = f.read()
     with open(brain_sprite_path) as f:
-        jsonv["js_brainsprite"] = f.read()
+        brainsprite = f.read()
 
-    with open(template, "rb") as f:
-        template = Template(f.read().decode("utf-8"))
-    template = template.safe_substitute(jsonv)
-    return template
-
-
-def write_viewer(
-    images,
-    color_maps,
-    interpolation_order,
-    viewer,
-    template,
-    jquery,
-    brainsprite,
-    names=None,
-    imgPath=None,
-    select=(0, 1),
-):
-    imgs, shape, affine = niis_to_mosaic(images, interpolation_order, maxsize=256)
-
-    im = []
-    for img, cmap, order in zip(imgs, color_maps, interpolation_order):
-        if order == 0:
-            img = np.uint8(img)
-        im.append(Image.fromarray(np.uint8(cmap(img) * 255)))
-
-    doc = form_brainsprite(
-        im,
-        shape,
-        affine,
-        template,
-        jquery,
-        brainsprite,
-        names=names,
-        imgPath=imgPath,
-        select=select,
+    return Template(page).safe_substitute(
+        data_base64="".join(
+            f'<img id="{name}" class="hidden" src="data:image/webp;base64,{_webp_base64(img)}" alt="{name}" />\n'
+            for img, name in zip(imgs, names, strict=True)
+        ),
+        dropdown1=options(select[0]),
+        dropdown2=options(select[1]),
+        params=json.dumps(params),
+        js_jquery=jquery,
+        js_brainsprite=brainsprite,
     )
 
-    with open(viewer, "wb") as f:
-        f.write(doc.encode("utf-8"))
+
+def viewer_html(images, color_maps, interpolation_order, page, jquery, brainsprite, names, select=(0, 1)):
+    """Page with a brainsprite viewer of the images, overlaid with their color maps."""
+    mosaics, shape, affine = niis_to_mosaic(images, interpolation_order, maxsize=256)
+
+    sprites = []
+    for img, cmap, order in zip(mosaics, color_maps, interpolation_order, strict=True):
+        values = np.uint8(img) if order == 0 else img
+        sprites.append(Image.fromarray(np.uint8(cmap(values) * 255)))
+
+    return form_brainsprite(sprites, shape, affine, page, jquery, brainsprite, names=names, select=select)

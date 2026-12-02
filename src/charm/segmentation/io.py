@@ -20,7 +20,7 @@ def read_shared_gmm_parameters(file_name):
     with open(file_name) as f:
         for line in f:
             fields = line.split()
-            if not fields or fields[0] == "#":
+            if not fields or fields[0].startswith("#"):
                 continue
             if len(fields) < 2:
                 raise ValueError(f"Can't parse line: {line}")

@@ -17,32 +17,6 @@ from charm.subject import SubjectFiles
 MNI305_to_MNI152 = brainnet.datasets.MNI305_to_MNI152.numpy()
 
 
-class SubjectImageDataset(brainnet.datasets.ImageDataset):
-    def __init__(
-        self,
-        m2m_dirs: list[SubjectFiles] | tuple,
-        image: str = "reference_volume",
-        **kwargs,
-    ):
-        images = [getattr(m2m, image) for m2m in m2m_dirs]
-        super().__init__(images, **kwargs)
-
-
-class SubjectTopoFitDataset(brainnet.datasets.TopoFitDataset):
-    def __init__(
-        self,
-        m2m_dirs: list[SubjectFiles] | tuple,
-        image: str = "reference_volume",
-        **kwargs,
-    ):
-        images = [getattr(m2m, image) for m2m in m2m_dirs]
-        mni_transforms = [m2m.coregistration_matrices for m2m in m2m_dirs]
-        kwargs |= {"mni_transforms": mni_transforms, "mni_direction": "mni2sub", "mni_space": "mni152"}
-        super().__init__(images, **kwargs)
-
-        self.m2m_dirs = m2m_dirs
-
-
 def _load_mni_transform(filename):
     # worldToWorldTransformMatrix is mni to subject space
     return scipy.io.loadmat(filename)["worldToWorldTransformMatrix"]
@@ -59,42 +33,40 @@ def resolve_device(device: str | torch.device = "auto") -> torch.device:
     return torch.device("cpu")
 
 
-def estimate_mni152_to_ras_affine(
-    m2m_dirs: list[SubjectFiles] | tuple,
-    transform: str = "brain",
-    device: str | torch.device = "auto",
-):
-    def _get_mni152_to_ras(v):
-        return MNI305_to_MNI152 @ v.squeeze(0).cpu().numpy()
-
-    dataset = SubjectImageDataset(m2m_dirs, conform=True)
+def estimate_mni152_to_ras_affine(m2m_dirs: list[SubjectFiles], device: str | torch.device = "auto"):
+    """The affine transformation from MNI152 to the scanner RAS space of each subject, estimated with TREGA."""
+    dataset = brainnet.datasets.ImageDataset([m2m.reference_volume for m2m in m2m_dirs], conform=True)
     step = brainnet.helpers.trega.PredictionStep.from_pretrained(device=resolve_device(device))
-    return [_get_mni152_to_ras(step(None, batch)[transform]) for batch in dataset]
+    return [MNI305_to_MNI152 @ step(None, batch)["brain"].squeeze(0).cpu().numpy() for batch in dataset]
 
 
-def _to_Surface(s):
+def _to_surface(s):
     s.to("cpu")
     return cortech.Surface(s.vertices.squeeze(0).numpy(), s.topology.faces.numpy())
 
 
-def _to_Hemisphere(hemi, surfaces):
-    return cortech.Hemisphere(hemi, **{k: _to_Surface(v) for k, v in surfaces.items()})
+def _to_hemisphere(hemi, surfaces):
+    return cortech.Hemisphere(hemi, **{k: _to_surface(v) for k, v in surfaces.items()})
+
+
+def _vertex_values(values: torch.Tensor) -> np.ndarray:
+    # Vector data is reduced to its length
+    values = values.squeeze(0).cpu().numpy()
+    return np.linalg.norm(values, axis=1) if values.ndim == 2 else values
 
 
 def _extract_vertex_data(y_pred: dict[str, dict[str, brainnet.Surface]]):
-    def _convert_vertex_data(v: brainnet.Surface):
-        def _norm_if_2d(v: torch.Tensor):
-            v = v.squeeze(0).cpu().numpy()
-            assert v.ndim <= 2
-            return np.linalg.norm(v, axis=1) if v.ndim == 2 else v
-
-        return {name: _norm_if_2d(value) for name, value in v.vertex_data.items()}
-
-    return {h: {s: _convert_vertex_data(vv) for s, vv in v.items()} for h, v in y_pred.items()}
+    return {
+        hemi: {
+            surface_name: {name: _vertex_values(values) for name, values in surface.vertex_data.items()}
+            for surface_name, surface in surfaces.items()
+        }
+        for hemi, surfaces in y_pred.items()
+    }
 
 
 def cortical_surface_estimation(
-    m2m_dirs: list[SubjectFiles] | tuple,
+    m2m_dirs: list[SubjectFiles],
     contrast: str = "T1w",
     resolution: str = "1mm",
     device: str | torch.device = "auto",
@@ -120,7 +92,14 @@ def cortical_surface_estimation(
     resolution = resolution.lower()
     device = resolve_device(device)
 
-    dataset = SubjectTopoFitDataset(m2m_dirs, conform=True, mni_transform_loader=_load_mni_transform)
+    dataset = brainnet.datasets.TopoFitDataset(
+        [m2m.reference_volume for m2m in m2m_dirs],
+        conform=True,
+        mni_transforms=[m2m.coregistration_matrices for m2m in m2m_dirs],
+        mni_direction="mni2sub",
+        mni_space="mni152",
+        mni_transform_loader=_load_mni_transform,
+    )
     step = brainnet.helpers.topofit.PredictionStep.from_pretrained(contrast, resolution, device)
 
     predictions = []
@@ -128,7 +107,7 @@ def cortical_surface_estimation(
     for batch in dataset:
         y_pred = step(None, batch)
         y_pred = step.model.swap_output_levels(y_pred)  # {hemi: surf: ...}
-        cortex = cortech.Cortex(**{h: _to_Hemisphere(h, surfs) for h, surfs in y_pred.items()})
+        cortex = cortech.Cortex(**{h: _to_hemisphere(h, surfs) for h, surfs in y_pred.items()})
         predictions.append(cortex)
         vertex_data.append(_extract_vertex_data(y_pred))
     return predictions, vertex_data

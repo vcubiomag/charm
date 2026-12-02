@@ -25,21 +25,18 @@ def read_ini(config_file):
     config: dict
         Nested dictionary with parsed values for each section
     """
-    logger.info("Reading settings from " + str(config_file))
+    logger.info(f"Reading settings from {config_file}")
     cfg = configparser.ConfigParser()
-    fn = cfg.read(config_file)
-    if not len(fn):
-        logger.error("error when reading " + str(config_file))
-        raise OSError("error when reading config file")
+    if not cfg.read(config_file):
+        raise OSError(f"Could not read the settings file {config_file}")
 
     config = {}
     for section in cfg.sections():
         config[section] = {}
-        for key in cfg[section]:
+        for key, value in cfg[section].items():
             try:
-                config[section][key] = json.loads(cfg[section][key])
-            except json.decoder.JSONDecodeError:
-                logger.error(f"error when formatting {section} {key}={cfg[section][key]}")
-                raise OSError("error when parsing config file")
+                config[section][key] = json.loads(value)
+            except json.JSONDecodeError as e:
+                raise ValueError(f"Could not parse {section}.{key} = {value} in {config_file}") from e
 
     return config

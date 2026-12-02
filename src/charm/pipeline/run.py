@@ -1,4 +1,4 @@
-import glob
+import contextlib
 import itertools
 import os
 import shutil
@@ -104,115 +104,74 @@ def run(
     sub_files = SubjectFiles(subpath=str(subject_dir))
 
     with log_to_file(sub_files.charm_log), log_uncaught_exceptions():
-        _run(
-            sub_files,
-            T1,
-            T2,
-            registerT2,
-            initatlas,
-            segment,
-            create_surfaces,
-            mesh_image,
-            usesettings,
-            noneck,
-            init_transform,
-            use_transform,
-            force_qform,
-            force_sform,
-            options_str,
-            debug,
-        )
+        start = time.perf_counter()
+        logger.info(f"charm version {__version__}")
+        logger.info(f"charm run started: {time.asctime()}")
+        logger.debug(f"options: {options_str}")
 
+        settings = _read_settings_and_copy(usesettings, sub_files.settings)
+        logger.debug(settings)
 
-def _run(
-    sub_files,
-    T1,
-    T2,
-    registerT2,
-    initatlas,
-    segment,
-    create_surfaces,
-    mesh_image,
-    usesettings,
-    noneck,
-    init_transform,
-    use_transform,
-    force_qform,
-    force_sform,
-    options_str,
-    debug,
-):
-    start = time.time()
+        if init_transform:
+            init_transform = _read_transform(init_transform)
+        if use_transform:
+            use_transform = _read_transform(use_transform)
 
-    logger.info(f"charm version {__version__}")
-    logger.info(f"charm run started: {time.asctime()}")
-    logger.debug(f"options: {options_str}")
+        if T1:
+            image = _load_input(T1, force_qform, force_sform)
+            image.set_data_dtype(np.float32)
+            nifti.save(image, sub_files.reference_volume)
+        if T2:
+            image = _load_input(T2, force_qform, force_sform)
+            if registerT2:
+                # T2_reg doubles as the temporary file of the T2 with fixed q- and s-forms
+                nifti.save(image, sub_files.T2_reg)
+                charm_utils.register_t1_t2(sub_files.reference_volume, sub_files.T2_reg, sub_files.T2_reg)
+            else:
+                image.set_data_dtype(np.float32)
+                nifti.save(image, sub_files.T2_reg)
 
-    settings = _read_settings_and_copy(usesettings, sub_files.settings)
-    denoise_settings = settings["preprocess"]
-    do_denoise = denoise_settings["denoise"]
-    samseg_settings = settings["samseg"]
-    logger.debug(settings)
+        os.makedirs(sub_files.segmentation_folder, exist_ok=True)
 
-    if init_transform:
-        init_transform = _read_transform(init_transform)
+        # Only the atlas registration and the segmentation read the denoised scans
+        if settings["preprocess"]["denoise"] and (initatlas or segment):
+            logger.info("Denoising the T1 input and saving.")
+            charm_utils.denoise_input_and_save(sub_files.reference_volume, sub_files.T1_denoised)
+            if os.path.exists(sub_files.T2_reg):
+                logger.info("Denoising the registered T2 and saving.")
+                charm_utils.denoise_input_and_save(sub_files.T2_reg, sub_files.T2_reg_denoised)
 
-    if use_transform:
-        use_transform = _read_transform(use_transform)
+        num_threads = settings["general"]["threads"]
+        if isinstance(num_threads, int) and num_threads > 0:
+            gems.set_number_of_threads(num_threads)
+            _thickness.set_number_of_threads(num_threads)
+            logger.info(f"Using {num_threads} threads, instead of all available.")
 
-    _prepare_t1(T1, sub_files.reference_volume, force_qform, force_sform)
-    _prepare_t2(
-        sub_files.reference_volume,
-        T2,
-        registerT2,
-        sub_files.T2_reg,
-        force_qform,
-        force_sform,
-    )
+        atlas = _setup_atlas(settings["samseg"], sub_files.T2_reg, usesettings)
 
-    os.makedirs(sub_files.segmentation_folder, exist_ok=True)
-
-    if do_denoise:
-        _denoise_inputs(sub_files.reference_volume, sub_files.T2_reg, sub_files)
-
-    num_threads = settings["general"]["threads"]
-    if isinstance(num_threads, int) and num_threads > 0:
-        gems.set_number_of_threads(num_threads)
-        _thickness.set_number_of_threads(num_threads)
-        logger.info(f"Using {num_threads} threads, instead of all available.")
-
-    atlas = _setup_atlas(samseg_settings, sub_files.T2_reg, usesettings)
-
-    if initatlas:
-        _register_atlas(
-            sub_files,
-            settings,
-            atlas,
-            noneck,
-            init_transform,
-            use_transform,
-        )
-    if segment:
-        _segment(sub_files, settings, atlas, debug)
-    registrations = None
-    try:
-        if create_surfaces:
-            registrations = _create_surfaces(sub_files, settings, atlas)
-        if mesh_image:
-            _create_mesh(sub_files, settings, debug)
-    except BaseException:
+        if initatlas:
+            _register_atlas(sub_files, settings, atlas, noneck, init_transform, use_transform)
+        if segment:
+            _segment(sub_files, settings, atlas, debug)
+        registrations = None
+        try:
+            if create_surfaces:
+                registrations = _create_surfaces(sub_files, settings, atlas)
+            if mesh_image:
+                _create_mesh(sub_files, settings, debug)
+        except BaseException:
+            if registrations is not None:
+                registrations.cancel()
+            raise
         if registrations is not None:
-            registrations.cancel()
-        raise
-    if registrations is not None:
-        registrations.wait()
-        logger.info("Spherical registrations done")
+            registrations.wait()
+            logger.info("Spherical registrations done")
 
-    logger.info("Creating report")
-    html_writer.write_report(sub_files)
+        logger.info("Creating report")
+        html_writer.write_report(sub_files)
 
-    logger.info("charm run finished: " + time.asctime())
-    logger.info("Total running time: " + format_time(time.time() - start))
+        logger.info(f"charm run finished: {time.asctime()}")
+        logger.info(f"Total running time: {format_time(time.perf_counter() - start)}")
 
 
 def _register_atlas(
@@ -243,7 +202,7 @@ def _register_atlas(
                 mni_template = templates.mni_volume
                 mni_settings = settings["initmni"]
                 logger.info("Using method: initmni")
-                trans_mat = charm_utils._init_atlas_affine(inputT1, mni_template, mni_settings)
+                trans_mat = charm_utils.init_atlas_affine(inputT1, mni_template, mni_settings)
             case "trega":
                 # Imported here because it loads torch.
                 from charm.surface import estimation
@@ -256,7 +215,7 @@ def _register_atlas(
                 logger.info(f"Invalid initialization '{init_type}'. Defaulting to 'atlas'")
                 trans_mat = None
 
-    charm_utils._register_atlas_to_input_affine(
+    charm_utils.register_atlas_to_input_affine(
         inputT1,
         atlas.template_name,
         atlas.affine_name,
@@ -275,14 +234,13 @@ def _register_atlas(
 def _segment(sub_files, settings, atlas, debug):
     do_denoise = settings["preprocess"]["denoise"]
 
-    input_images = []
-    input_images.append(sub_files.T1_denoised if do_denoise else sub_files.reference_volume)
+    input_images = [sub_files.T1_denoised if do_denoise else sub_files.reference_volume]
     if os.path.exists(sub_files.T2_reg):
         input_images.append(sub_files.T2_reg_denoised if do_denoise else sub_files.T2_reg)
 
     segment_settings = settings["segment"]
     logger.info("Estimating parameters.")
-    segment_parameters_and_inputs = charm_utils._estimate_parameters(
+    segment_parameters_and_inputs = charm_utils.estimate_parameters(
         sub_files.segmentation_folder,
         sub_files.template_coregistered,
         atlas.path,
@@ -328,7 +286,7 @@ def _segment(sub_files, settings, atlas, debug):
     logger.info("Post-processing segmentation")
     os.makedirs(sub_files.label_prep_folder, exist_ok=True)
 
-    cleaned_upsampled_tissues, upsampled_images = charm_utils._post_process_segmentation(
+    cleaned_upsampled_tissues, upsampled_images = charm_utils.post_process_segmentation(
         bias_corrected_image_names,
         tissue_settings,
         csf_factor,
@@ -364,7 +322,7 @@ def _segment(sub_files, settings, atlas, debug):
 
 def _create_surfaces(sub_files, settings, atlas):
     logger.info("Starting surface creation")
-    timer_init = time.perf_counter()
+    start = time.perf_counter()
 
     surface_settings = settings["surfaces"]
     tissue_map_simnibs = atlas.settings["conductivity_mapping"]["simnibs_tissues"]
@@ -422,8 +380,7 @@ def _create_surfaces(sub_files, settings, atlas):
             tissue_map_simnibs,
         )
 
-    time_elapsed = time.strftime("%H:%M:%S", time.gmtime(time.perf_counter() - timer_init))
-    logger.info(f"Surface creation : {time_elapsed}")
+    logger.info(f"Surface creation : {format_time(time.perf_counter() - start)}")
     return registrations
 
 
@@ -438,48 +395,26 @@ def _create_mesh(sub_files, settings, debug):
     )
 
     mesh_settings = settings["mesh"]
-    elem_sizes = mesh_settings["elem_sizes"]
-    smooth_size_field = mesh_settings["smooth_size_field"]
-    skin_facet_size = mesh_settings["skin_facet_size"]
-    if not skin_facet_size:
-        skin_facet_size = None
-    facet_distances = mesh_settings["facet_distances"]
-    optimize = mesh_settings["optimize"]
-    apply_cream = mesh_settings["apply_cream"]
-    remove_spikes = mesh_settings["remove_spikes"]
-    skin_tag = mesh_settings["skin_tag"]
-    if not skin_tag:
-        skin_tag = None
-    hierarchy = mesh_settings["hierarchy"]
-    if not hierarchy:
-        hierarchy = None
-    smooth_steps = mesh_settings["smooth_steps"]
-    skin_care = mesh_settings["skin_care"]
-    mmg_noinsert = mesh_settings["mmg_noinsert"]
-
+    skin_tag = mesh_settings["skin_tag"] or None
     logger.info(f"Using skin tag: {skin_tag}")
-
-    debug_path = None
-    if debug:
-        debug_path = sub_files.subpath
 
     final_mesh = create_mesh(
         label_buffer,
         label_affine,
-        elem_sizes=elem_sizes,
-        smooth_size_field=smooth_size_field,
-        skin_facet_size=skin_facet_size,
-        facet_distances=facet_distances,
-        optimize=optimize,
-        remove_spikes=remove_spikes,
+        elem_sizes=mesh_settings["elem_sizes"],
+        smooth_size_field=mesh_settings["smooth_size_field"],
+        skin_facet_size=mesh_settings["skin_facet_size"] or None,
+        facet_distances=mesh_settings["facet_distances"],
+        optimize=mesh_settings["optimize"],
+        remove_spikes=mesh_settings["remove_spikes"],
         skin_tag=skin_tag,
-        hierarchy=hierarchy,
-        apply_cream=apply_cream,
-        smooth_steps=smooth_steps,
-        skin_care=skin_care,
-        mmg_noinsert=mmg_noinsert,
-        debug_path=debug_path,
+        hierarchy=mesh_settings["hierarchy"] or None,
+        apply_cream=mesh_settings["apply_cream"],
+        smooth_steps=mesh_settings["smooth_steps"],
+        skin_care=mesh_settings["skin_care"],
+        mmg_noinsert=mesh_settings["mmg_noinsert"],
         debug=debug,
+        debug_path=sub_files.subpath,
     )
     logger.info("Relabeling internal air boundaries")
     final_mesh = final_mesh.relabel_internal_air()
@@ -491,33 +426,25 @@ def _create_mesh(sub_files, settings, debug):
     idx = final_mesh.elm.get_triangles(skin_tag)
     mesh = final_mesh.crop_mesh(elements=final_mesh.elm.elm_number[idx])
 
-    if not os.path.exists(sub_files.eeg_cap_folder):
-        os.mkdir(sub_files.eeg_cap_folder)
-
-    cap_files = glob.glob(os.path.join(templates.eeg_montage_dir, "*.csv"))
+    os.makedirs(sub_files.eeg_cap_folder, exist_ok=True)
     warp_image = nifti.load(sub_files.mni2conf_nonl)
     warp = (np.asanyarray(warp_image.dataobj), warp_image.affine)
-    for fn in cap_files:
-        fn_out = os.path.splitext(os.path.basename(fn))[0]
-        fn_out = os.path.join(sub_files.eeg_cap_folder, fn_out)
+    for cap in sorted(templates.eeg_montage_dir.glob("*.csv")):
+        out = os.path.join(sub_files.eeg_cap_folder, cap.stem)
         transformations.warp_coordinates(
-            fn,
+            str(cap),
             warp,
-            out_name=fn_out + ".csv",
-            out_geo=fn_out + ".geo",
+            out_name=out + ".csv",
+            out_geo=out + ".geo",
             mesh=mesh,
             skin_tag=skin_tag,
         )
 
     logger.info("Write label image from mesh")
-    MNI_template = templates.mni_volume
     mesh = final_mesh.crop_mesh(elm_type=4)
-    field = mesh.elm.tag1.astype(np.uint16)
-    ed = ElementData(field)
-    ed.mesh = mesh
-    ed.to_deformed_grid(
+    ElementData(mesh.elm.tag1.astype(np.uint16), mesh=mesh).to_deformed_grid(
         sub_files.mni2conf_nonl,
-        MNI_template,
+        templates.mni_volume,
         out=sub_files.final_labels_MNI,
         out_original=sub_files.final_labels,
         order=0,
@@ -529,103 +456,53 @@ def _create_mesh(sub_files, settings, debug):
 
 
 def _read_settings_and_copy(usesettings, fn_settingslog):
-    if usesettings is None:
-        fn_settings = config_file("charm.ini")
-    else:
-        if type(usesettings) == list:
-            usesettings = usesettings[0]
-        fn_settings = usesettings
+    fn_settings = config_file("charm.ini") if usesettings is None else usesettings
     settings = read_ini(fn_settings)
-    try:
+    with contextlib.suppress(shutil.SameFileError):
         shutil.copyfile(fn_settings, fn_settingslog)
-    except shutil.SameFileError:
-        pass
     return settings
 
 
-def _prepare_t1(T1, reference_volume, force_qform, force_sform):
-    if T1:
-        if os.path.exists(T1):
-            T1_tmp = nifti.load_nifti(T1)
-            T1_tmp = _check_q_and_s_form(T1_tmp, force_qform, force_sform)
-
-            # Squeeze after the form check so the affine is correct.
-            if (np.array(T1_tmp.shape) == 1).any():
-                data_tmp = np.squeeze(T1_tmp.get_fdata())
-                T1_tmp = nib.Nifti1Image(data_tmp, T1_tmp.affine)
-
-            T1_tmp.set_data_dtype(np.float32)
-
-            nifti.save(T1_tmp, reference_volume)
-        else:
-            raise FileNotFoundError(f"Could not find input T1 file: {T1}")
-
-
-def _prepare_t2(T1, T2, registerT2, T2_reg, force_qform, force_sform):
-    if T2:
-        T2_exists = os.path.exists(T2)
-        if registerT2:
-            if T2_exists:
-                # T2_reg doubles as a temporary file holding the T2 with
-                # fixed q- and s-forms.
-                T2_tmp = nifti.load_nifti(T2)
-                T2_tmp = _check_q_and_s_form(T2_tmp, force_qform, force_sform)
-
-                if (np.array(T2_tmp.shape) == 1).any():
-                    data_tmp = np.squeeze(T2_tmp.get_fdata())
-                    T2_tmp = nib.Nifti1Image(data_tmp, T2_tmp.affine)
-
-                nifti.save(T2_tmp, T2_reg)
-                charm_utils._registerT1T2(T1, T2_reg, T2_reg)
-            else:
-                raise FileNotFoundError(f"Could not find input T2 file: {T2}")
-        else:
-            if T2_exists:
-                T2_tmp = nifti.load_nifti(T2)
-                T2_tmp = _check_q_and_s_form(T2_tmp, force_qform, force_sform)
-
-                if (np.array(T2_tmp.shape) == 1).any():
-                    data_tmp = np.squeeze(T2_tmp.get_fdata())
-                    T2_tmp = nib.Nifti1Image(data_tmp, T2_tmp.affine)
-
-                T2_tmp.set_data_dtype(np.float32)
-                nifti.save(T2_tmp, T2_reg)
+def _load_input(filename, force_qform, force_sform):
+    image = _check_q_and_s_form(nifti.load_nifti(filename), force_qform, force_sform)
+    # Squeeze after the form check so the affine is correct
+    if 1 in image.shape:
+        image = nib.Nifti1Image(np.squeeze(image.get_fdata()), image.affine)
+    return image
 
 
 def _check_q_and_s_form(scan, force_qform=False, force_sform=False):
-    if not scan.get_qform(coded=True)[1] > 0 and force_sform is False:
+    if scan.get_qform(coded=True)[1] == 0 and not force_sform:
         raise ValueError(
-            "The qform_code is 0. Please check the header of the input scan. You can use the sform instead by running charm with the --forcesform option."
+            "The qform_code is 0. Please check the header of the input scan. You can use the sform instead by running "
+            "charm with the --forcesform option."
         )
+    if np.allclose(scan.get_qform(), scan.get_sform(), rtol=1e-5, atol=1e-6):
+        return scan
 
-    if not np.allclose(scan.get_qform(), scan.get_sform(), rtol=1e-5, atol=1e-6):
-        if not (force_qform or force_sform):
+    if force_qform:
+        qform, qcode = scan.get_qform(coded=True)
+        scan.set_sform(qform, code=qcode)
+    elif force_sform:
+        sform, scode = scan.get_sform(coded=True)
+        if scode == 0:
             raise ValueError(
-                "The qform and sform matrices do not match. Please run charm with the --forceqform (preferred) or --forcesform option"
+                "The sform_code is 0, but you are forcing it. Please fix the sform_code or use the qform instead."
             )
-        elif force_qform:
-            (qmat, qcode) = scan.get_qform(coded=True)
-            scan.set_sform(qmat, code=qcode)
-
-        elif force_sform:
-            if not scan.get_sform(coded=True)[1] > 0:
-                raise ValueError(
-                    "The sform_code is 0, but you are forcing it. Please fix the sform_code or use the qform instead."
-                )
-            # set_qform silently strips shears, so the sform is set from the
-            # resulting qform to keep both consistent.
-            else:
-                (mat_tmp, code_tmp) = scan.get_sform(coded=True)
-                scan.set_qform(mat_tmp, code=code_tmp)
-                (mat_tmp, code_tmp) = scan.get_qform(coded=True)
-                scan.set_sform(mat_tmp, code=code_tmp)
-
+        # set_qform silently strips shears, so the sform is set from the resulting qform to keep both consistent
+        scan.set_qform(sform, code=scode)
+        scan.set_sform(*scan.get_qform(coded=True))
+    else:
+        raise ValueError(
+            "The qform and sform matrices do not match. Please run charm with the --forceqform (preferred) or "
+            "--forcesform option"
+        )
     return scan
 
 
 def _setup_atlas(samseg_settings, T2_reg, usesettings):
     atlas_name = samseg_settings["atlas_name"]
-    logger.info("Using " + atlas_name + " as charm atlas.")
+    logger.info(f"Using {atlas_name} as charm atlas.")
     atlas_path = templates.atlas_path(atlas_name)
     atlas_settings = read_ini(os.path.join(atlas_path, atlas_name + ".ini"))
     atlas_settings_names = atlas_settings["names"]
@@ -634,9 +511,6 @@ def _setup_atlas(samseg_settings, T2_reg, usesettings):
     atlas_level1 = os.path.join(atlas_path, atlas_settings_names["atlas_level1"])
     atlas_level2 = os.path.join(atlas_path, atlas_settings_names["atlas_level2"])
     custom_gmm_parameters = samseg_settings["gmm_parameter_file"]
-
-    if type(usesettings) == list:
-        usesettings = usesettings[0]
 
     if not usesettings or not custom_gmm_parameters:
         if os.path.exists(T2_reg):
@@ -660,15 +534,6 @@ def _setup_atlas(samseg_settings, T2_reg, usesettings):
     )
 
 
-def _denoise_inputs(T1, T2, sub_files):
-    if T1:
-        logger.info("Denoising the T1 input and saving.")
-        charm_utils._denoise_input_and_save(T1, sub_files.T1_denoised)
-    if T2 and os.path.exists(sub_files.T2_reg):
-        logger.info("Denoising the registered T2 and saving.")
-        charm_utils._denoise_input_and_save(sub_files.T2_reg, sub_files.T2_reg_denoised)
-
-
 def _RAS2LPS_transform(t: npt.NDArray):
     # ITK uses LPS internally.
     RAS2LPS = np.diag([-1, -1, 1, 1])
@@ -677,14 +542,14 @@ def _RAS2LPS_transform(t: npt.NDArray):
 
 def _read_transform(transform_file):
     transform = np.loadtxt(transform_file)
-    error_msg = f"`transform` should have shape (4, 4), got {transform.shape}"
-    assert transform.shape == (4, 4), error_msg
+    if transform.shape != (4, 4):
+        raise ValueError(f"{transform_file} should hold a 4x4 matrix, got shape {transform.shape}")
     return _RAS2LPS_transform(transform)
 
 
 def _fs_lut_labels_to_fs_lut_values(labels_dict: dict[str, list[str]]):
     values, labels, _ = charm_utils.read_freesurfer_lut(templates.labeling_LUT)
-    mapper = dict(zip(labels, values))
+    mapper = dict(zip(labels, values, strict=True))
     return {k: [mapper[i] for i in v] for k, v in labels_dict.items()}
 
 

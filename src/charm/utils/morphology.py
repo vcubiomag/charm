@@ -93,13 +93,3 @@ def fill_holes(mask):
         reaches_border[labels[_face(mask.ndim, axis, -1)]] = True
     reaches_border[0] = False
     return ~reaches_border[labels]
-
-
-def dilate(image, n):
-    image = np.nan_to_num(image) > 0.5
-    return dilate_cube(image, n)
-
-
-def erosion(image, n):
-    image = np.nan_to_num(image) > 0.5
-    return ~dilate(~image, n)

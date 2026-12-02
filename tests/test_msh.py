@@ -628,7 +628,7 @@ class TestMsh:
         m = sphere3_msh.crop_mesh(elm_type=4)
         n_nodes_pre = m.nodes.nr
         n_tets_pre = m.elm.nr
-        idx_tet1, _idx_tet2 = m.split_tets_along_line(1246, 2337, return_tetindices=True)
+        [(idx_tet1, _idx_tet2)] = m.split_tets_along_lines([(1246, 2337)])
         assert m.nodes.nr == n_nodes_pre + 1
         assert m.elm.nr == n_tets_pre + len(idx_tet1)
 
@@ -642,11 +642,7 @@ class TestMsh:
         ],
     )
     @pytest.mark.parametrize("surface_tags", [None, ElementTags.CSF_TH_SURFACE, ElementTags.SCALP_TH_SURFACE])
-    @pytest.mark.parametrize(
-        "distance",
-        [0.0, 10.0, [10.0, 10.0, 10.0, 10.0, 10.0, 10.0]],
-    )
-    def test_project_points_on_surface(self, sphere3_msh, points, surface_tags, distance):
+    def test_project_points_on_surface(self, sphere3_msh, points, surface_tags):
         # r phi theta
         pts_sph = np.array(
             (
@@ -673,14 +669,6 @@ class TestMsh:
                 axis=2,
             ).mean()
 
-        if isinstance(distance, list):
-            if points[1] == "single":
-                distance = distance[0]
-            else:
-                distance = np.array(distance)
-
-        diameter = diameter + distance
-
         pts_sph_expected = copy.deepcopy(pts_sph)
         pts_sph_expected[:, 0] = diameter
 
@@ -694,7 +682,7 @@ class TestMsh:
                 pts_cart = pts_cart[0]
                 pts_cart_expected = pts_cart_expected[0]
 
-        pts_prj = sphere3_msh.project_points_on_surface(pts_cart, surface_tags, distance)
+        pts_prj = sphere3_msh.project_points_on_surface(pts_cart, surface_tags)
 
         # The coarse sphere limits the angular accuracy of the projection.
         scale = np.abs(pts_sph_expected[0, 0] - pts_sph[0, 0])
@@ -768,84 +756,24 @@ class TestElmData:
         assert np.isclose(interp[10, 100, 0], 2)
         assert np.isclose(interp[100, 10, 0], 3)
 
-    def test_to_affine_grid(self, sphere3_msh, tmp_path):
-        import nibabel
-
-        data = sphere3_msh.elm.tag1
-        f = ElementData(data, mesh=sphere3_msh)
-        affine = np.array([[1, 0, 0, -100.5], [0, 1, 0, -5], [0, 0, 1, 0], [0, 0, 0, 1]], dtype=float)
-        img = nibabel.Nifti1Pair(np.zeros((200, 10, 1)), affine)
-        fn = str(tmp_path / "image.nii")
-        nibabel.save(img, fn)
-        affine = np.array([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], dtype=float)
-        fn2 = str(tmp_path / "affine.mat")
-        np.savetxt(fn2, affine)
-        interp = f.to_deformed_grid(fn2, fn)
-        interp = np.asanyarray(interp.dataobj)
-        assert np.isclose(interp[100, 5, 0], 3)
-        assert np.isclose(interp[187, 5, 0], 4)
-        assert np.isclose(interp[193, 5, 0], 5)
-        assert np.isclose(interp[198, 5, 0], 0)
-
     def test_to_nonlinear_grid(self, sphere3_msh, tmp_path):
         import nibabel
 
         data = sphere3_msh.elm.tag1
         f = ElementData(data, mesh=sphere3_msh)
-        affine = np.array([[1, 0, 0, -100.5], [0, 1, 0, -5], [0, 0, 1, 0], [0, 0, 0, 1]], dtype=float)
-        x, y, z = np.meshgrid(np.arange(-100, 100), np.arange(-5, 5), np.arange(0, 1), indexing="ij")
+        affine = np.array([[1, 0, 0, -100.5], [0, 1, 0, -5], [0, 0, 1, -1], [0, 0, 0, 1]], dtype=float)
+        # Three slices keep the zero vector at the origin inside the field, so it is not taken for a boundary
+        x, y, z = np.meshgrid(np.arange(-100, 100), np.arange(-5, 5), np.arange(-1, 2), indexing="ij")
         nonl_transform = np.concatenate((x[..., None], y[..., None], z[..., None]), axis=3).astype(float)
         img = nibabel.Nifti1Pair(nonl_transform, affine)
         fn = str(tmp_path / "image.nii")
         nibabel.save(img, fn)
-        interp = f.to_deformed_grid(fn, fn, fix_boundary_zeros=False)
+        interp = f.to_deformed_grid(fn, fn)
         interp = np.asanyarray(interp.dataobj)
-        assert np.isclose(interp[100, 5, 0], 3)
-        assert np.isclose(interp[187, 5, 0], 4)
-        assert np.isclose(interp[193, 5, 0], 5)
-        assert np.isclose(interp[198, 5, 0], 0)
-
-    def test_from_data_grid(self, sphere3_msh):
-        X, _, _ = np.meshgrid(
-            np.arange(-100, 100),
-            np.arange(-100, 100),
-            np.arange(-100, 100),
-            indexing="ij",
-        )
-        X = X.astype(float)
-        affine = np.array(
-            [[1, 0, 0, -100], [0, 1, 0, -100], [0, 0, 1, -100], [0, 0, 0, 1]],
-            dtype=float,
-        )
-        ed = ElementData.from_data_grid(sphere3_msh, X, affine)
-        assert np.allclose(sphere3_msh.elements_baricenters().value[:, 0], ed.value)
-
-    def test_from_data_grid_vec(self, sphere3_msh):
-        X, Y, Z = np.meshgrid(
-            np.arange(-100, 100),
-            np.arange(-100, 100),
-            np.arange(-100, 100),
-            indexing="ij",
-        )
-        V = np.stack([X, Y, Z], axis=3)
-        V = V.astype(float)
-        affine = np.array(
-            [[1, 0, 0, -100], [0, 1, 0, -100], [0, 0, 1, -100], [0, 0, 0, 1]],
-            dtype=float,
-        )
-        ed = ElementData.from_data_grid(sphere3_msh, V, affine)
-        assert np.allclose(sphere3_msh.elements_baricenters().value, ed.value)
-
-    def test_from_data_grid_slice(self, sphere3_msh):
-        X, Y, Z = np.meshgrid(np.arange(-100, 100), np.arange(-100, 100), [0], indexing="ij")
-        V = np.stack([X, Y, Z], axis=3)
-        V = V.astype(float)
-        affine = np.array([[1, 0, 0, -100], [0, 1, 0, -100], [0, 0, 1, 0], [0, 0, 0, 1]], dtype=float)
-        ed = ElementData.from_data_grid(sphere3_msh, V, affine, cval=np.nan, order=1)
-        bar = sphere3_msh.elements_baricenters().value
-        in_slice = (bar[:, 2] >= -0.5) * (bar[:, 2] <= 0.5)
-        assert np.allclose(bar[in_slice, :2], ed.value[in_slice, :2])
-        assert np.all(np.isnan(ed.value[~in_slice]))
+        assert np.isclose(interp[100, 5, 1], 3)
+        assert np.isclose(interp[187, 5, 1], 4)
+        assert np.isclose(interp[193, 5, 1], 5)
+        assert np.isclose(interp[198, 5, 1], 0)
 
 
 class TestSurfaceIO:

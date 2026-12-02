@@ -7,7 +7,7 @@ import numpy as np
 from charm.logging import logger
 from charm.segmentation import gems
 from charm.segmentation.bias_field import BiasField
-from charm.segmentation.gmm import GMM
+from charm.segmentation.gmm import GMM, eps
 from charm.segmentation.io import read_compression_lookup_table, read_shared_gmm_parameters
 from charm.segmentation.merge_alphas import merge_alphas, merging_fractions_table
 from charm.segmentation.probabilistic_atlas import (
@@ -19,8 +19,6 @@ from charm.segmentation.segmentation_utils import (
     mask_out_background,
     read_cropped_images,
 )
-
-eps = np.finfo(float).eps
 
 
 @dataclass
