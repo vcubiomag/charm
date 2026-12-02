@@ -30,19 +30,29 @@ FetchContent_MakeAvailable(cgal eigen)
 
 find_package(Boost 1.74 REQUIRED CONFIG)
 
-function(charm_find_library name header lib)
+# On Windows the import library and the DLL are found separately, so that the DLL can be copied next to _cgal (see
+# charm_copy_runtime_dlls). The CGAL release ships both, built with MSVC, in CGAL-<version>-win64-auxiliary-libraries-gmp-mpfr.zip.
+function(charm_find_library name header lib dll)
   find_path(${name}_INCLUDE_DIR NAMES ${header} REQUIRED)
   find_library(${name}_LIBRARY NAMES ${lib} REQUIRED)
-  add_library(charm::${name} INTERFACE IMPORTED)
+  if(WIN32)
+    cmake_path(GET ${name}_LIBRARY PARENT_PATH library_dir)
+    find_file(${name}_DLL NAMES ${dll} HINTS "${library_dir}/../bin" "${library_dir}" NO_DEFAULT_PATH REQUIRED)
+    add_library(charm::${name} SHARED IMPORTED)
+    set_target_properties(charm::${name} PROPERTIES IMPORTED_IMPLIB ${${name}_LIBRARY} IMPORTED_LOCATION ${${name}_DLL})
+  else()
+    add_library(charm::${name} UNKNOWN IMPORTED)
+    set_target_properties(charm::${name} PROPERTIES IMPORTED_LOCATION ${${name}_LIBRARY})
+  endif()
   target_include_directories(charm::${name} SYSTEM INTERFACE ${${name}_INCLUDE_DIR})
-  target_link_libraries(charm::${name} INTERFACE ${${name}_LIBRARY})
 endfunction()
 
-charm_find_library(GMP gmp.h gmp)
-charm_find_library(MPFR mpfr.h mpfr)
+charm_find_library(GMP gmp.h gmp gmp-10.dll)
+charm_find_library(MPFR mpfr.h mpfr mpfr-6.dll)
 
 charm_add_module(_cgal module.cpp mesh_volumes.cpp segment_intersection.cpp)
 target_include_directories(_cgal SYSTEM PRIVATE "${cgal_SOURCE_DIR}/include" "${eigen_SOURCE_DIR}")
 target_compile_definitions(_cgal PRIVATE CGAL_CONCURRENT_MESH_3 CGAL_LINKED_WITH_TBB CGAL_EIGEN3_ENABLED)
 # Mesh_3 allocates through tbb::scalable_allocator
 target_link_libraries(_cgal PRIVATE Boost::headers TBB::tbb TBB::tbbmalloc charm::GMP charm::MPFR)
+charm_copy_runtime_dlls(_cgal)

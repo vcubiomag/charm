@@ -149,7 +149,7 @@ ComputePosteriors( const double* data, const SparsePriors& priors, const Gaussia
   detail::DispatchOnContrasts( numberOfContrasts,
     [ & ]( auto contrastsConstant )
       {
-      constexpr int  TContrasts = decltype( contrastsConstant )::value;
+      using Contrasts = decltype( contrastsConstant );
       statistics = detail::SumStatisticsOverBlocks( numberOfVoxels, numberOfValues,
         [ & ]( std::size_t, std::size_t first, std::size_t last, double* blockStatistics )
           {
@@ -175,7 +175,7 @@ ComputePosteriors( const double* data, const SparsePriors& priors, const Gaussia
               const std::size_t  classNumber = priors.m_Classes[ entry ];
               for ( std::size_t gaussian = model.m_ClassOffsets[ classNumber ]; gaussian < model.m_ClassOffsets[ classNumber + 1 ]; gaussian++ )
                 {
-                densities[ position ] = detail::LogDensity< TContrasts >( intensities, model, gaussian, numberOfContrasts );
+                densities[ position ] = detail::LogDensity< Contrasts::value >( intensities, model, gaussian, numberOfContrasts );
                 gaussians[ position++ ] = static_cast< std::uint16_t >( gaussian );
                 }
               }
@@ -210,7 +210,7 @@ ComputePosteriors( const double* data, const SparsePriors& priors, const Gaussia
             for ( std::size_t i = firstOfVoxel; i < position; i++ )
               {
               const double  posterior = densities[ i ] * inverseNormalizer;
-              detail::AccumulateStatistics< TContrasts >( blockStatistics + gaussians[ i ] * numberOfStatistics, posterior, intensities, numberOfContrasts );
+              detail::AccumulateStatistics< Contrasts::value >( blockStatistics + gaussians[ i ] * numberOfStatistics, posterior, intensities, numberOfContrasts );
               if ( posteriors )
                 {
                 posteriors[ posteriorOffsets[ voxel ] + i - firstOfVoxel ] = static_cast< float >( posterior );
@@ -234,7 +234,7 @@ inline std::vector< double > ComputeClassStatistics( const double* data, const S
   detail::DispatchOnContrasts( numberOfContrasts,
     [ & ]( auto contrastsConstant )
       {
-      constexpr int  TContrasts = decltype( contrastsConstant )::value;
+      using Contrasts = decltype( contrastsConstant );
       statistics = detail::SumStatisticsOverBlocks( priors.GetNumberOfVoxels(), numberOfClasses * numberOfStatistics,
         [ & ]( std::size_t, std::size_t first, std::size_t last, double* blockStatistics )
           {
@@ -242,7 +242,7 @@ inline std::vector< double > ComputeClassStatistics( const double* data, const S
             {
             for ( std::uint32_t entry = priors.m_Offsets[ voxel ]; entry < priors.m_Offsets[ voxel + 1 ]; entry++ )
               {
-              detail::AccumulateStatistics< TContrasts >( blockStatistics + priors.m_Classes[ entry ] * numberOfStatistics,
+              detail::AccumulateStatistics< Contrasts::value >( blockStatistics + priors.m_Classes[ entry ] * numberOfStatistics,
                                                           priors.m_Values[ entry ], data + voxel * numberOfContrasts, numberOfContrasts );
               }
             }
@@ -259,7 +259,7 @@ inline void ComputeClassLikelihoods( const double* data, std::size_t numberOfVox
   detail::DispatchOnContrasts( numberOfContrasts,
     [ & ]( auto contrastsConstant )
       {
-      constexpr int  TContrasts = decltype( contrastsConstant )::value;
+      using Contrasts = decltype( contrastsConstant );
       ParallelForBlocks( numberOfVoxels, detail::blockSize,
         [ & ]( std::size_t, std::size_t first, std::size_t last )
           {
@@ -271,7 +271,7 @@ inline void ComputeClassLikelihoods( const double* data, std::size_t numberOfVox
             const double*  intensities = data + voxel * numberOfContrasts;
             for ( std::size_t gaussian = 0; gaussian < numberOfGaussians; gaussian++ )
               {
-              densities[ position++ ] = detail::LogDensity< TContrasts >( intensities, model, gaussian, numberOfContrasts );
+              densities[ position++ ] = detail::LogDensity< Contrasts::value >( intensities, model, gaussian, numberOfContrasts );
               }
             }
           for ( std::size_t i = 0; i < densities.size(); i++ )

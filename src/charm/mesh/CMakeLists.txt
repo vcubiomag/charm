@@ -23,16 +23,23 @@ set(CMAKE_DISABLE_FIND_PACKAGE_Perl ON)
 FetchContent_MakeAvailable(mmg)
 
 # mmg takes most of the time of a run, and spends it in small functions spread over many files, which full LTO
-# inlines across. INTERPROCEDURAL_OPTIMIZATION would give Clang's ThinLTO instead.
-set(MMG_OPTIONS -flto -fno-math-errno -fno-trapping-math -ffp-contract=fast)
-if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
-  # The static library is archived without GCC's LTO plugin
-  list(APPEND MMG_OPTIONS -ffat-lto-objects)
+# inlines across. INTERPROCEDURAL_OPTIMIZATION would give Clang's ThinLTO instead; for MSVC it is full LTCG.
+if(MSVC)
+  set_target_properties(libmmg3d_a PROPERTIES INTERPROCEDURAL_OPTIMIZATION ON)
+  set(MMG_OPTIONS /fp:contract)
+else()
+  set(MMG_OPTIONS -flto -fno-math-errno -fno-trapping-math -ffp-contract=fast)
+  if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    # The static library is archived without GCC's LTO plugin
+    list(APPEND MMG_OPTIONS -ffat-lto-objects)
+  endif()
 endif()
 target_compile_options(libmmg3d_a PRIVATE ${MMG_OPTIONS})
 
 charm_add_module(_mmg3d _mmg3d.cpp)
 target_link_libraries(_mmg3d PRIVATE libmmg3d_a)
-target_link_options(_mmg3d PRIVATE -flto)
+if(NOT MSVC)
+  target_link_options(_mmg3d PRIVATE -flto)
+endif()
 
 add_subdirectory(cgal)

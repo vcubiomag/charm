@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
@@ -13,6 +14,9 @@
 namespace nb = nanobind;
 
 namespace {
+
+// long is 32 bits on Windows
+using Index = std::ptrdiff_t;
 
 template <typename T>
 using Matrix = nb::ndarray<const T, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
@@ -41,20 +45,20 @@ nb::ndarray<nb::numpy, double> InterpGrid(const Vector<std::int64_t> &numberOfVo
     if (numberOfVoxels.shape(0) != 3 || nodes.shape(1) != 3 || tetrahedra.shape(1) != 4) {
         throw nb::value_error("expected 3 voxel counts, 3D nodes and 4 nodes per tetrahedron");
     }
-    const std::array<long, 3> size{numberOfVoxels(0), numberOfVoxels(1), numberOfVoxels(2)};
-    const long components = field.shape(1);
+    const std::array<Index, 3> size{numberOfVoxels(0), numberOfVoxels(1), numberOfVoxels(2)};
+    const Index components = field.shape(1);
     const bool isNodeData = field.shape(0) == nodes.shape(0);
-    const long numberOfTetrahedra = tetrahedra.shape(0);
+    const Index numberOfTetrahedra = tetrahedra.shape(0);
     double *image = Allocate<double>(size[0] * size[1] * size[2] * components);
     {
         nb::gil_scoped_release release;
         constexpr double eps = 1e-5;
-        for (long t = 0; t < numberOfTetrahedra; t++) {
+        for (Index t = 0; t < numberOfTetrahedra; t++) {
             std::array<const double *, 4> p;
             for (int i = 0; i < 4; i++) {
                 p[i] = nodes.data() + 3 * tetrahedra(t, i);
             }
-            std::array<long, 3> low, high;
+            std::array<Index, 3> low, high;
             bool inside = true;
             for (int a = 0; a < 3; a++) {
                 const double lowest = std::min({p[0][a], p[1][a], p[2][a], p[3][a]});
@@ -63,7 +67,7 @@ nb::ndarray<nb::numpy, double> InterpGrid(const Vector<std::int64_t> &numberOfVo
                 low[a] = std::lrint(lowest);
                 high[a] = std::lrint(highest);
                 inside &= low[a] <= size[a] && high[a] >= 0;
-                low[a] = std::max(low[a], 0L);
+                low[a] = std::max(low[a], Index{0});
                 high[a] = std::min(high[a], size[a] - 1);
             }
             if (!inside) {
@@ -93,11 +97,11 @@ nb::ndarray<nb::numpy, double> InterpGrid(const Vector<std::int64_t> &numberOfVo
                  (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / determinant},
             };
 
-            for (long x = low[0]; x <= high[0]; x++) {
+            for (Index x = low[0]; x <= high[0]; x++) {
                 const double xc = x - p[3][0];
-                for (long y = low[1]; y <= high[1]; y++) {
+                for (Index y = low[1]; y <= high[1]; y++) {
                     const double yc = y - p[3][1];
-                    for (long z = low[2]; z <= high[2]; z++) {
+                    for (Index z = low[2]; z <= high[2]; z++) {
                         const double zc = z - p[3][2];
                         double b[4];
                         b[0] = inverse[0][0] * xc + inverse[0][1] * yc + inverse[0][2] * zc;
@@ -114,7 +118,7 @@ nb::ndarray<nb::numpy, double> InterpGrid(const Vector<std::int64_t> &numberOfVo
                             continue;
                         }
                         double *voxel = image + ((x * size[1] + y) * size[2] + z) * components;
-                        for (long k = 0; k < components; k++) {
+                        for (Index k = 0; k < components; k++) {
                             if (isNodeData) {
                                 voxel[k] = 0.0;
                                 for (int i = 0; i < 4; i++) {

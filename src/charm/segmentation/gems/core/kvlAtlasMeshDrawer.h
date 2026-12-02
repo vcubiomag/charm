@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <vector>
 
 #include "kvlParallel.h"
@@ -28,7 +29,7 @@ void DrawMesh( const AtlasMesh* mesh, const ImageSize& size, TGetChannels&& getC
 {
   const auto  table = TetrahedronTable::Get( mesh );
   const auto&  points = mesh->GetPoints()->CastToSTLConstContainer();
-  const long  sliceSize = size[ 0 ] * size[ 1 ];
+  const std::ptrdiff_t  sliceSize = size[ 0 ] * size[ 1 ];
   ParallelForBlocks( table->Size(), 1024,
     [ & ]( std::size_t, std::size_t first, std::size_t last )
       {
@@ -46,9 +47,9 @@ void DrawMesh( const AtlasMesh* mesh, const ImageSize& size, TGetChannels&& getC
         const TetrahedronRasterizer  rasterizer( points[ vertices[ 0 ] ], points[ vertices[ 1 ] ],
                                                  points[ vertices[ 2 ] ], points[ vertices[ 3 ] ], size );
         rasterizer.ForEachRow( size,
-          [ & ]( long x, long y, long z, long count, const double* pi, const double* piStep )
+          [ & ]( std::ptrdiff_t x, std::ptrdiff_t y, std::ptrdiff_t z, std::ptrdiff_t count, const double* pi, const double* piStep )
             {
-            const long  voxel = x + y * size[ 0 ] + z * sliceSize;
+            const std::ptrdiff_t  voxel = x + y * size[ 0 ] + z * sliceSize;
             for ( const auto& [ channel, values ] : channels )
               {
               double  value = 0.0;

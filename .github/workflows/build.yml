@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         # Homebrew bottles on the runner set the minimum macOS of the wheels, see MACOSX_DEPLOYMENT_TARGET
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04, macos-15, windows-2025]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -31,11 +31,12 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
 
       # ITK takes most of the build time. On Linux it's built inside the container, so the cache is mounted at the
-      # CHARM_DEPS_DIR the container uses. Release builds skip the cache so a poisoned entry can't reach a release.
+      # CHARM_DEPS_DIR the container uses, and on Windows it's at the CHARM_DEPS_DIR in pyproject.toml. Release builds
+      # skip the cache so a poisoned entry can't reach a release.
       - uses: actions/cache@v6.1.0
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
-          path: ${{ runner.os == 'Linux' && format('{0}/deps', runner.temp) || 'build/deps' }}
+          path: ${{ runner.os == 'Linux' && format('{0}/deps', runner.temp) || runner.os == 'Windows' && 'C:/charm/deps' || 'build/deps' }}
           key: deps-${{ matrix.os }}-${{ hashFiles('cmake/CharmITK.cmake') }}
 
       # Builds and tests the wheels, see [tool.cibuildwheel] in pyproject.toml

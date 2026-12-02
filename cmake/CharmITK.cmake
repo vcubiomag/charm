@@ -26,7 +26,7 @@ set(CHARM_ITK_MODULES
 )
 
 if(DEFINED ENV{CHARM_DEPS_DIR})
-  set(charm_deps_default "$ENV{CHARM_DEPS_DIR}")
+  file(TO_CMAKE_PATH "$ENV{CHARM_DEPS_DIR}" charm_deps_default)
 else()
   set(charm_deps_default "${PROJECT_SOURCE_DIR}/build/deps")
 endif()
@@ -36,16 +36,11 @@ option(CHARM_BUILD_ITK "Build ITK from source rather than use the one ITK_DIR po
 if(CHARM_BUILD_ITK)
   set(itk_args
     -DCMAKE_BUILD_TYPE=Release
-    -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
-    -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
     -DCMAKE_CXX_STANDARD=${CMAKE_CXX_STANDARD}
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON
     -DCMAKE_C_VISIBILITY_PRESET=hidden
     -DCMAKE_CXX_VISIBILITY_PRESET=hidden
     -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON
-    # Lets the linker drop the parts of each ITK library that gemsbindings doesn't reach
-    "-DCMAKE_C_FLAGS=-ffunction-sections -fdata-sections"
-    "-DCMAKE_CXX_FLAGS=-ffunction-sections -fdata-sections"
     -DBUILD_SHARED_LIBS=OFF
     -DBUILD_TESTING=OFF
     -DBUILD_EXAMPLES=OFF
@@ -56,6 +51,24 @@ if(CHARM_BUILD_ITK)
     -DITK_LEGACY_REMOVE=ON
     -DITK_WRAP_PYTHON=OFF
   )
+  # Visual Studio generators pick the compiler themselves, from the platform and toolset
+  if(CMAKE_GENERATOR MATCHES "Visual Studio")
+    foreach(setting IN ITEMS CMAKE_GENERATOR_PLATFORM CMAKE_GENERATOR_TOOLSET)
+      if(${setting})
+        list(APPEND itk_args -D${setting}=${${setting}})
+      endif()
+    endforeach()
+  else()
+    list(PREPEND itk_args -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER})
+  endif()
+  # Lets the linker drop the parts of each ITK library that gemsbindings doesn't reach. MSVC does this by default in
+  # release builds, and setting CMAKE_CXX_FLAGS would replace its default flags.
+  if(NOT MSVC)
+    list(APPEND itk_args
+      "-DCMAKE_C_FLAGS=-ffunction-sections -fdata-sections"
+      "-DCMAKE_CXX_FLAGS=-ffunction-sections -fdata-sections"
+    )
+  endif()
   if(APPLE)
     list(APPEND itk_args
       -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
@@ -103,7 +116,7 @@ if(CHARM_BUILD_ITK)
         COMMAND_ERROR_IS_FATAL ANY
       )
       execute_process(
-        COMMAND ${CMAKE_COMMAND} --build "${itk_root}/build" --target install --parallel ${jobs}
+        COMMAND ${CMAKE_COMMAND} --build "${itk_root}/build" --config Release --target install --parallel ${jobs}
         COMMAND_ERROR_IS_FATAL ANY
       )
       # Only the install is used; the sources and build tree take over a gigabyte.

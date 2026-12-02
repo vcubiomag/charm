@@ -13,3 +13,14 @@ function(charm_add_module name)
   )
   install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/${name}.pyi" DESTINATION "${destination}")
 endfunction()
+
+# Python doesn't look for the DLLs of an extension module on PATH, so on Windows they are copied next to the module for
+# the stub generator to import it. Wheels get them from delvewheel instead.
+function(charm_copy_runtime_dlls name)
+  if(WIN32)
+    add_custom_command(TARGET ${name} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:${name}> $<TARGET_FILE_DIR:${name}>
+      COMMAND_EXPAND_LISTS
+    )
+  endif()
+endfunction()

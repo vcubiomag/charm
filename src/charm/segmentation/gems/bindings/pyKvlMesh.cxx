@@ -331,7 +331,7 @@ NumpyArray<uint16_t> KvlMesh::Segment(const kvl::VoxelSelection &voxels, const R
 
     const auto &points = mesh->GetPoints()->CastToSTLConstContainer();
     kvl::detail::DispatchOnContrasts(numberOfContrasts, [&](auto contrastsConstant) {
-        constexpr int TContrasts = decltype(contrastsConstant)::value;
+        using Contrasts = decltype(contrastsConstant);
         kvl::ParallelForBlocks(table->Size(), 256, [&](size_t, size_t first, size_t last) {
             thread_local kvl::VoxelList coordinates;
             std::vector<std::int64_t> rows;
@@ -381,7 +381,7 @@ NumpyArray<uint16_t> KvlMesh::Segment(const kvl::VoxelSelection &voxels, const R
                     const double *intensities = data.data() + rows[i] * numberOfContrasts;
                     for (const std::uint16_t classNumber : tetrahedronClasses) {
                         for (size_t gaussian = model.m_ClassOffsets[classNumber]; gaussian < model.m_ClassOffsets[classNumber + 1]; gaussian++) {
-                            densities[position++] = kvl::detail::LogDensity<TContrasts>(intensities, model, gaussian, numberOfContrasts);
+                            densities[position++] = kvl::detail::LogDensity<Contrasts::value>(intensities, model, gaussian, numberOfContrasts);
                         }
                     }
                 }

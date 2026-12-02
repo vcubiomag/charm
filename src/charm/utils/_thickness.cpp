@@ -34,7 +34,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
@@ -50,6 +52,9 @@
 namespace nb = nanobind;
 
 namespace {
+
+// long is 32 bits on Windows
+using Index = std::ptrdiff_t;
 
 // Whether to keep the center of each 3x3 configuration, with bit 4 the center: if it's foreground and removing it changes
 // the number of 8-connected components, or there are at most 2 pixels in the neighborhood.
@@ -82,7 +87,7 @@ std::array<std::uint8_t, 512> BuildMedialAxisTable() {
     for (int index = 0; index < 512; index++) {
         const bool isForeground = index >> 4 & 1;
         const bool changesConnectivity = countComponents(index) != countComponents(index & ~(1 << 4));
-        const bool isSmall = __builtin_popcount(index) < 3;
+        const bool isSmall = std::bitset<9>(index).count() < 3;
         table[index] = isForeground && (changesConnectivity || isSmall);
     }
     return table;
@@ -99,17 +104,17 @@ constexpr std::uint64_t unscatter = 0x0E8B2F51;
 static_assert(((scatter * unscatter) & tieMask) == 1);
 
 // Squared distances to the closest zero, by the lower envelope of parabolas. Rows of the result are the rows of the image.
-void SquaredDistances(const std::vector<std::uint8_t> &image, long rows, long columns, std::vector<std::uint32_t> &distances) {
+void SquaredDistances(const std::vector<std::uint8_t> &image, Index rows, Index columns, std::vector<std::uint32_t> &distances) {
     constexpr std::int64_t infinity = std::numeric_limits<std::int64_t>::max() / 4;
     std::vector<std::int64_t> intermediate(rows * columns);
-    for (long column = 0; column < columns; column++) {
+    for (Index column = 0; column < columns; column++) {
         std::int64_t distance = infinity;
-        for (long row = 0; row < rows; row++) {
+        for (Index row = 0; row < rows; row++) {
             distance = image[row * columns + column] ? (distance >= infinity ? infinity : distance + 1) : 0;
             intermediate[row * columns + column] = distance;
         }
         distance = infinity;
-        for (long row = rows - 1; row >= 0; row--) {
+        for (Index row = rows - 1; row >= 0; row--) {
             distance = image[row * columns + column] ? (distance >= infinity ? infinity : distance + 1) : 0;
             std::int64_t &value = intermediate[row * columns + column];
             value = std::min(value, distance);
@@ -118,18 +123,18 @@ void SquaredDistances(const std::vector<std::uint8_t> &image, long rows, long co
     }
 
     distances.resize(rows * columns);
-    std::vector<long> vertices(columns);
+    std::vector<Index> vertices(columns);
     std::vector<double> boundaries(columns + 1);
-    for (long row = 0; row < rows; row++) {
+    for (Index row = 0; row < rows; row++) {
         const std::int64_t *values = intermediate.data() + row * columns;
-        long last = -1;
-        for (long column = 0; column < columns; column++) {
+        Index last = -1;
+        for (Index column = 0; column < columns; column++) {
             if (values[column] >= infinity) {
                 continue;
             }
             double crossing = -std::numeric_limits<double>::infinity();
             while (last >= 0) {
-                const long vertex = vertices[last];
+                const Index vertex = vertices[last];
                 crossing = (static_cast<double>(values[column] + column * column) - static_cast<double>(values[vertex] + vertex * vertex))
                            / (2.0 * (column - vertex));
                 if (crossing > boundaries[last]) {
@@ -145,12 +150,12 @@ void SquaredDistances(const std::vector<std::uint8_t> &image, long rows, long co
             boundaries[last] = crossing;
         }
         std::uint32_t *output = distances.data() + row * columns;
-        long parabola = 0;
-        for (long column = 0; column < columns; column++) {
+        Index parabola = 0;
+        for (Index column = 0; column < columns; column++) {
             while (parabola < last && boundaries[parabola + 1] < column) {
                 parabola++;
             }
-            const long vertex = vertices[parabola];
+            const Index vertex = vertices[parabola];
             output[column] = static_cast<std::uint32_t>(values[vertex] + (column - vertex) * (column - vertex));
         }
     }
@@ -166,22 +171,22 @@ struct SliceBuffers {
 };
 
 // Thickness squared of the foreground of a rows x columns image, in buffers.thickness
-void SliceThickness(long rows, long columns, bool hasBackground, SliceBuffers &buffers) {
+void SliceThickness(Index rows, Index columns, bool hasBackground, SliceBuffers &buffers) {
     const std::vector<std::uint8_t> &image = buffers.image;
     if (hasBackground) {
         SquaredDistances(image, rows, columns, buffers.distances);
     } else {
         // What scipy.ndimage.distance_transform_edt gives without any zero in the image
         buffers.distances.resize(rows * columns);
-        for (long row = 0; row < rows; row++) {
-            for (long column = 0; column < columns; column++) {
+        for (Index row = 0; row < rows; row++) {
+            for (Index column = 0; column < columns; column++) {
                 buffers.distances[row * columns + column] = static_cast<std::uint32_t>((row + 1) * (row + 1) + column * column);
             }
         }
     }
 
     buffers.pixels.clear();
-    for (long pixel = 0; pixel < rows * columns; pixel++) {
+    for (Index pixel = 0; pixel < rows * columns; pixel++) {
         if (image[pixel]) {
             buffers.pixels.push_back(static_cast<std::uint32_t>(pixel));
         }
@@ -192,12 +197,12 @@ void SliceThickness(long rows, long columns, bool hasBackground, SliceBuffers &b
     buffers.keys.resize(numberOfPixels);
     constexpr int cornerBits = 4;
     for (std::uint32_t i = 0; i < numberOfPixels; i++) {
-        const long pixel = buffers.pixels[i];
-        const long row = pixel / columns;
-        const long column = pixel % columns;
+        const Index pixel = buffers.pixels[i];
+        const Index row = pixel / columns;
+        const Index column = pixel % columns;
         int neighbors = 0;
-        for (long r = std::max(row - 1, 0L); r <= std::min(row + 1, rows - 1); r++) {
-            for (long c = std::max(column - 1, 0L); c <= std::min(column + 1, columns - 1); c++) {
+        for (Index r = std::max(row - 1, Index{0}); r <= std::min(row + 1, rows - 1); r++) {
+            for (Index c = std::max(column - 1, Index{0}); c <= std::min(column + 1, columns - 1); c++) {
                 neighbors += image[r * columns + c] != 0;
             }
         }
@@ -211,9 +216,9 @@ void SliceThickness(long rows, long columns, bool hasBackground, SliceBuffers &b
     buffers.skeleton = image;
     std::uint8_t *skeleton = buffers.skeleton.data();
     for (const std::uint64_t key : buffers.keys) {
-        const long pixel = static_cast<long>(((key & tieMask) * unscatter) & tieMask);
-        const long row = pixel / columns;
-        const long column = pixel % columns;
+        const Index pixel = static_cast<Index>(((key & tieMask) * unscatter) & tieMask);
+        const Index row = pixel / columns;
+        const Index column = pixel % columns;
         int configuration = 16;
         if (row > 0) {
             if (column > 0 && skeleton[pixel - columns - 1]) configuration += 1;
@@ -242,18 +247,18 @@ void SliceThickness(long rows, long columns, bool hasBackground, SliceBuffers &b
         const float radius = static_cast<float>(distance);
         const float radiusSquared = radius * radius;
         const double threshold = static_cast<double>(radiusSquared) + eps;
-        const long reach = static_cast<long>(distance) + 1;
-        const long row = pixel / columns;
-        const long column = pixel % columns;
-        const long lastRow = std::min(row + reach, rows - 1);
-        const long firstColumn = std::max(column - reach, 0L);
-        const long lastColumn = std::min(column + reach, columns - 1);
-        for (long r = std::max(row - reach, 0L); r <= lastRow; r++) {
-            const long dr2 = (r - row) * (r - row);
+        const Index reach = static_cast<Index>(distance) + 1;
+        const Index row = pixel / columns;
+        const Index column = pixel % columns;
+        const Index lastRow = std::min(row + reach, rows - 1);
+        const Index firstColumn = std::max(column - reach, Index{0});
+        const Index lastColumn = std::min(column + reach, columns - 1);
+        for (Index r = std::max(row - reach, Index{0}); r <= lastRow; r++) {
+            const Index dr2 = (r - row) * (r - row);
             const std::uint8_t *imageRow = image.data() + r * columns;
             float *thicknessRow = thickness + r * columns;
-            for (long c = firstColumn; c <= lastColumn; c++) {
-                const long dc = c - column;
+            for (Index c = firstColumn; c <= lastColumn; c++) {
+                const Index dc = c - column;
                 if (imageRow[c] && static_cast<double>(dr2 + dc * dc) < threshold) {
                     thicknessRow[c] = std::max(thicknessRow[c], radiusSquared);
                 }
@@ -279,17 +284,17 @@ T *Allocate(size_t count) {
 
 // Thickness of the voxels with each label in all slices along one axis, as the lowest over the axes done so far. Slices along
 // one axis have no voxels in common, so they can be written to from different threads.
-void ThicknessAlongAxis(const std::uint16_t *labels, const std::array<long, 3> &shape, int axis, int rowAxis, int columnAxis, float *output) {
-    const long strides[3] = {1, shape[0], shape[0] * shape[1]};
-    const long rows = shape[rowAxis];
-    const long columns = shape[columnAxis];
-    const long rowStride = strides[rowAxis];
-    const long columnStride = strides[columnAxis];
-    tbb::parallel_for(0L, shape[axis], [&](long slice) {
-        const long origin = slice * strides[axis];
+void ThicknessAlongAxis(const std::uint16_t *labels, const std::array<Index, 3> &shape, int axis, int rowAxis, int columnAxis, float *output) {
+    const Index strides[3] = {1, shape[0], shape[0] * shape[1]};
+    const Index rows = shape[rowAxis];
+    const Index columns = shape[columnAxis];
+    const Index rowStride = strides[rowAxis];
+    const Index columnStride = strides[columnAxis];
+    tbb::parallel_for(Index{0}, shape[axis], [&](Index slice) {
+        const Index origin = slice * strides[axis];
         std::vector<std::uint16_t> sliceLabels(rows * columns);
-        for (long r = 0; r < rows; r++) {
-            for (long c = 0; c < columns; c++) {
+        for (Index r = 0; r < rows; r++) {
+            for (Index c = 0; c < columns; c++) {
                 sliceLabels[r * columns + c] = labels[origin + r * rowStride + c * columnStride];
             }
         }
@@ -302,12 +307,12 @@ void ThicknessAlongAxis(const std::uint16_t *labels, const std::array<long, 3> &
             if (label == 0) {
                 continue;
             }
-            long firstRow = rows;
-            long lastRow = -1;
-            long firstColumn = columns;
-            long lastColumn = -1;
-            for (long r = 0; r < rows; r++) {
-                for (long c = 0; c < columns; c++) {
+            Index firstRow = rows;
+            Index lastRow = -1;
+            Index firstColumn = columns;
+            Index lastColumn = -1;
+            for (Index r = 0; r < rows; r++) {
+                for (Index c = 0; c < columns; c++) {
                     if (sliceLabels[r * columns + c] == label) {
                         firstRow = std::min(firstRow, r);
                         lastRow = std::max(lastRow, r);
@@ -318,16 +323,16 @@ void ThicknessAlongAxis(const std::uint16_t *labels, const std::array<long, 3> &
             }
 
             // Going one pixel beyond the label keeps the closest background in the image, and leaves the order of its pixels alone
-            firstRow = std::max(firstRow - 1, 0L);
+            firstRow = std::max(firstRow - 1, Index{0});
             lastRow = std::min(lastRow + 1, rows - 1);
-            firstColumn = std::max(firstColumn - 1, 0L);
+            firstColumn = std::max(firstColumn - 1, Index{0});
             lastColumn = std::min(lastColumn + 1, columns - 1);
-            const long cropRows = lastRow - firstRow + 1;
-            const long cropColumns = lastColumn - firstColumn + 1;
+            const Index cropRows = lastRow - firstRow + 1;
+            const Index cropColumns = lastColumn - firstColumn + 1;
             buffers.image.resize(cropRows * cropColumns);
             bool hasBackground = false;
-            for (long r = 0; r < cropRows; r++) {
-                for (long c = 0; c < cropColumns; c++) {
+            for (Index r = 0; r < cropRows; r++) {
+                for (Index c = 0; c < cropColumns; c++) {
                     const bool isForeground = sliceLabels[(r + firstRow) * columns + c + firstColumn] == label;
                     buffers.image[r * cropColumns + c] = isForeground;
                     hasBackground |= !isForeground;
@@ -337,8 +342,8 @@ void ThicknessAlongAxis(const std::uint16_t *labels, const std::array<long, 3> &
             for (const std::uint32_t pixel : buffers.pixels) {
                 const float value = std::sqrt(buffers.thickness[pixel]);
                 if (value >= 1e-3f) {
-                    const long r = pixel / cropColumns + firstRow;
-                    const long c = pixel % cropColumns + firstColumn;
+                    const Index r = pixel / cropColumns + firstRow;
+                    const Index c = pixel % cropColumns + firstColumn;
                     float &voxel = output[origin + r * rowStride + c * columnStride];
                     voxel = std::min(voxel, value);
                 }
@@ -350,7 +355,7 @@ void ThicknessAlongAxis(const std::uint16_t *labels, const std::array<long, 3> &
 using Labels = nb::ndarray<const std::uint16_t, nb::ndim<3>, nb::f_contig>;
 
 nb::ndarray<nb::numpy, float> CalcThickness(const Labels &labelImage) {
-    const std::array<long, 3> shape{static_cast<long>(labelImage.shape(0)), static_cast<long>(labelImage.shape(1)), static_cast<long>(labelImage.shape(2))};
+    const std::array<Index, 3> shape{static_cast<Index>(labelImage.shape(0)), static_cast<Index>(labelImage.shape(1)), static_cast<Index>(labelImage.shape(2))};
     const size_t numberOfVoxels = labelImage.size();
     const std::uint16_t *labels = labelImage.data();
     float *output = Allocate<float>(numberOfVoxels);
@@ -375,8 +380,8 @@ nb::ndarray<nb::numpy, float> CalcThickness(const Labels &labelImage) {
 }
 
 nb::ndarray<nb::numpy, float> ThicknessSlice(const nb::ndarray<const std::uint8_t, nb::ndim<2>, nb::c_contig> &slice) {
-    const long rows = slice.shape(0);
-    const long columns = slice.shape(1);
+    const Index rows = slice.shape(0);
+    const Index columns = slice.shape(1);
     SliceBuffers buffers;
     buffers.image.assign(slice.data(), slice.data() + rows * columns);
     bool hasBackground = false;
@@ -388,7 +393,7 @@ nb::ndarray<nb::numpy, float> ThicknessSlice(const nb::ndarray<const std::uint8_
     float *output = Allocate<float>(rows * columns);
     if (hasForeground) {
         SliceThickness(rows, columns, hasBackground, buffers);
-        for (long pixel = 0; pixel < rows * columns; pixel++) {
+        for (Index pixel = 0; pixel < rows * columns; pixel++) {
             output[pixel] = std::sqrt(buffers.thickness[pixel]);
         }
     }

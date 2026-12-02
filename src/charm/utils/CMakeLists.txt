@@ -1,3 +1,6 @@
 charm_add_module(_thickness _thickness.cpp)
-target_compile_options(_thickness PRIVATE -fno-math-errno)
+if(NOT MSVC)
+  target_compile_options(_thickness PRIVATE -fno-math-errno)
+endif()
 target_link_libraries(_thickness PRIVATE TBB::tbb)
+charm_copy_runtime_dlls(_thickness)
