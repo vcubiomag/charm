@@ -21,6 +21,12 @@ block()
   endif()
   FetchContent_MakeAvailable(tbb)
 endblock()
+# TBB otherwise loads whichever of its optional libraries the system has. The thread composability manager among them
+# makes the process crash at exit. Windows only looks for them next to TBB's own DLL, and ties more to this macro.
+if(NOT WIN32)
+  target_compile_definitions(tbb PRIVATE __TBB_DYNAMIC_LOAD_ENABLED=0)
+endif()
+
 # The wheel is installed without TBB. The path to its build is how auditwheel and delocate find the libraries to bundle,
 # and an editable install the ones to load.
 function(charm_link_tbb name)
