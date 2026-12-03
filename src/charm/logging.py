@@ -73,5 +73,16 @@ def worker_initializer() -> None:
     setup_cli_logging()
 
 
+def stage_initializer(log_file: str, console: bool) -> None:
+    """Set up logging in a spawned worker that runs a stage of the pipeline, as it is in the process of the run."""
+    if console:
+        setup_cli_logging()
+    handler = logging.FileHandler(log_file, mode="a")
+    handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    handler.setLevel(logging.DEBUG)
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
+
+
 def console_logging_enabled() -> bool:
     return any(type(h) is logging.StreamHandler for h in logger.handlers)

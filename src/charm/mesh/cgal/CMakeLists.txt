@@ -2,7 +2,7 @@
 # exist so that FetchContent_MakeAvailable skips CGAL's own CMake setup and only provides the include tree.
 #
 # Only Mesh_3, AABB_tree and Surface_mesh are used. None of them reach CGAL_Core or zlib, so both are left out
-# (zlib only matters for gzipped .inr, and meshing._write_inr writes uncompressed).
+# (zlib only matters for reading gzipped images).
 #
 # Eigen is required even though Mesh_3 does not include it directly. C3T3_helpers.h includes
 # linear_least_squares_fitting_3.h, which picks Default_diagonalize_traits based on CGAL_EIGEN3_ENABLED. Without

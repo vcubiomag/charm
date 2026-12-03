@@ -2,6 +2,7 @@ import itertools
 import os
 import tempfile
 import time
+from dataclasses import dataclass
 
 import nibabel as nib
 import numpy as np
@@ -34,31 +35,42 @@ class MeshingError(ValueError):
     pass
 
 
-def _write_inr(image, voxel_dims, fn_out):
-    if image.ndim != 3:
-        raise MeshingError("Nifti volume must have 3 dimensions")
-    if len(voxel_dims) != 3:
-        raise MeshingError("Voxel_dims must have 3 dimensions")
+@dataclass(frozen=True)
+class _IndexedField:
+    """A field with few different values, as an index into them for every voxel"""
 
-    if image.dtype in [np.uint8, np.uint16]:
-        inria_dtype = "unsigned fixed"
-    elif image.dtype in [np.float32, np.float64]:
-        inria_dtype = "float"
-    else:
-        raise MeshingError(
-            f"Image data type: {image.dtype} not compatible. compatible types are: uint8, uint16, float32, float64"
-        )
+    values: np.ndarray
+    indices: np.ndarray
 
-    n_bits = 8 * image.itemsize
-    with open(fn_out, "bw") as f:
-        header = b"#INRIMAGE-4#{\n"
-        header += "XDIM={}\nYDIM={}\nZDIM={}\nVDIM=1\n".format(*image.shape).encode()
-        header += f"TYPE={inria_dtype}\nPIXSIZE={n_bits} bits\nCPU=decm\n".encode()
-        header += "VX={}\nVY={}\nVZ={}\n".format(*voxel_dims).encode()
-        # INR headers are padded to 256 bytes
-        header += (252 - len(header)) * b"\n" + b"##}\n"
-        f.write(header)
-        np.asfortranarray(image).T.tofile(f)
+    @property
+    def shape(self):
+        return self.indices.shape
+
+
+def _index_field(field):
+    """`field` as an _IndexedField, or as it is if it has too many different values for that"""
+    values = np.unique(field[::8, ::8, ::8])
+    codes = np.arange(len(values))
+    indices = np.empty(field.shape, dtype=np.uint16, order="F")
+    for start in range(0, field.shape[2], 16):
+        slab = field[:, :, start : start + 16]
+        position = np.minimum(np.searchsorted(values, slab), len(values) - 1)
+        is_new = values[position] != slab
+        if is_new.any():
+            new = np.unique(slab[is_new])
+            if len(values) + len(new) > np.iinfo(np.uint16).max + 1:
+                return field
+            codes = np.concatenate([codes, np.arange(len(values), len(values) + len(new))])
+            values = np.concatenate([values, new])
+            order = np.argsort(values)
+            values, codes = values[order], codes[order]
+            position = np.searchsorted(values, slab)
+        indices[:, :, start : start + 16] = codes[position]
+    table = np.empty(len(values), dtype=np.float32)
+    table[codes] = values
+    if len(values) <= np.iinfo(np.uint8).max + 1:
+        indices = indices.astype(np.uint8, order="F")
+    return _IndexedField(table, indices)
 
 
 def _mesh_image(
@@ -74,12 +86,15 @@ def _mesh_image(
     do_lloyd,
 ):
     with tempfile.TemporaryDirectory() as tmpdir:
-        fn_image = os.path.join(tmpdir, "image.inr")
         fn_mesh = os.path.join(tmpdir, "mesh.mesh")
-        _write_inr(image, voxel_dims, fn_image)
         mesher = cgal.mesh_image_sizing_field if isinstance(cell_size, np.ndarray) else cgal.mesh_image
+        table = {}
+        if isinstance(facet_distance, _IndexedField):
+            table["facet_distance_table"] = facet_distance.values
+            facet_distance = facet_distance.indices
         ret = mesher(
-            fn_image,
+            np.asfortranarray(image),
+            voxel_dims,
             fn_mesh,
             facet_angle,
             facet_size,
@@ -89,6 +104,7 @@ def _mesh_image(
             do_perturb,
             do_exude,
             do_lloyd,
+            **table,
         )
         if ret != 0:
             raise MeshingError("There was an error while meshing the image")
@@ -195,12 +211,17 @@ def image2mesh(
         cell_size = min(voxel_dims)
 
     sizes = (cell_size, facet_size, facet_distance)
-    if any(isinstance(size, np.ndarray) for size in sizes):
+    is_field = (np.ndarray, _IndexedField)
+    if any(isinstance(size, is_field) for size in sizes):
         for size in sizes:
-            if isinstance(size, np.ndarray) and size.shape != image.shape:
+            if isinstance(size, is_field) and size.shape != image.shape:
                 raise ValueError(f"A sizing field has shape {size.shape}, but the image has shape {image.shape}")
         cell_size, facet_size, facet_distance = (
-            size if isinstance(size, np.ndarray) else np.full(image.shape, size, dtype=np.float32, order="F")
+            size
+            if isinstance(size, _IndexedField)
+            else np.asarray(size, dtype=np.float32, order="F")
+            if isinstance(size, np.ndarray)
+            else np.full(image.shape, size, dtype=np.float32, order="F")
             for size in sizes
         )
 
@@ -1453,6 +1474,8 @@ def create_mesh(
         nifti.save(tmp_nii, os.path.join(debug_path, "label_img.nii.gz"))
         del tmp_nii
 
+    # Few different values, as they come from the thickness, and the field stays allocated through the meshing
+    distance_field = _index_field(distance_field)
     trim_heap()
     start = time.perf_counter()
     m = image2mesh(

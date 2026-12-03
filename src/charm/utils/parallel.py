@@ -3,6 +3,29 @@ from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 
 
+class WorkerProcess:
+    """A spawned process for a stage of the pipeline, which returns all of its memory to the system by exiting.
+
+    It starts right away, so that it imports its modules while the caller does other work.
+    """
+
+    def __init__(self, preload: Callable, initializer: Callable | None = None, initargs: tuple = ()):
+        self._executor = ProcessPoolExecutor(
+            max_workers=1, mp_context=mp.get_context("spawn"), initializer=initializer, initargs=initargs
+        )
+        self._executor.submit(preload)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self._executor.shutdown(cancel_futures=True)
+
+    def run(self, fn: Callable, *args):
+        """The result of fn(*args), raising its exception if any."""
+        return self._executor.submit(fn, *args).result()
+
+
 class BackgroundTasks:
     """Calls of `fn` on each tuple of arguments in `iterable`, running in a pool of
     spawned processes while the caller does other work."""

@@ -1,6 +1,4 @@
 import copy
-import os
-import tempfile
 
 import numpy as np
 import pytest
@@ -44,13 +42,6 @@ def volumes(mesh):
     vols = mesh.elements_volumes_and_areas()
     vols = [np.sum(vols[mesh.elm.get_tetrahedra(t)]) for t in np.unique(mesh.elm.tag1)]
     return vols
-
-
-def test_write_inr(labeled_image):
-    fn = os.path.join(tempfile.gettempdir(), tempfile.gettempprefix() + ".inr")
-    meshing._write_inr(labeled_image, [1, 1, 1], fn)
-    assert os.path.exists(fn)
-    os.remove(fn)
 
 
 def create_rings(radii, img_size):
@@ -403,6 +394,21 @@ def test_cream_layer_matches_voxelwise_dilation(touches_border):
     np.testing.assert_array_equal(label_img, expected[0])
     np.testing.assert_array_equal(size_field, expected[1])
     np.testing.assert_array_equal(distance_field, expected[2])
+
+
+class Test_index_field:
+    @pytest.mark.parametrize("n_values,dtype", [(5, np.uint8), (256, np.uint8), (257, np.uint16), (2000, np.uint16)])
+    def test_keeps_the_values(self, n_values, dtype):
+        rng = np.random.default_rng(0)
+        # Values that are missing from the subsample that the table starts from, too
+        field = np.asfortranarray(rng.integers(0, n_values, (40, 50, 60)) / 7, dtype=np.float32)
+        indexed = meshing._index_field(field)
+        assert indexed.indices.dtype == dtype
+        np.testing.assert_array_equal(indexed.values[indexed.indices], field)
+
+    def test_leaves_a_field_with_too_many_values(self):
+        field = np.arange(50 * 50 * 50, dtype=np.float32).reshape(50, 50, 50, order="F")
+        assert meshing._index_field(field) is field
 
 
 def test_likeliest_tags_match_map_coordinates():

@@ -1,11 +1,15 @@
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/array.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
 
@@ -15,23 +19,52 @@ namespace nb = nanobind;
 
 namespace {
 
-using SizingField = nb::ndarray<const float, nb::ndim<3>, nb::f_contig, nb::device::cpu>;
+using Field = nb::ndarray<nb::ro, nb::ndim<3>, nb::f_contig, nb::device::cpu>;
+using Table = nb::ndarray<const float, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+SizeField ToSizeField(const Field &field, const std::optional<Table> &table) {
+    if (!table && field.dtype() == nb::dtype<float>()) {
+        return {static_cast<const float *>(field.data()), nullptr, nullptr};
+    }
+    if (table && field.dtype() == nb::dtype<std::uint8_t>()) {
+        return {table->data(), static_cast<const std::uint8_t *>(field.data()), nullptr};
+    }
+    if (table && field.dtype() == nb::dtype<std::uint16_t>()) {
+        return {table->data(), nullptr, static_cast<const std::uint16_t *>(field.data())};
+    }
+    throw nb::type_error("a sizing field has to be float32 without a table, or uint8 or uint16 with one");
+}
+
 template <typename T>
 using Points = nb::ndarray<const T, nb::shape<-1, 3>, nb::c_contig, nb::device::cpu>;
 
-int MeshImage(const std::string &imageFileName, const std::string &outputFileName, float facetAngle, float facetSize,
+template <typename T>
+using Labels = nb::ndarray<const T, nb::ndim<3>, nb::f_contig, nb::device::cpu>;
+using VoxelDims = std::array<double, 3>;
+
+template <typename T>
+LabelImage ToLabelImage(const Labels<T> &labels, const VoxelDims &voxelDims) {
+    return {labels.data(), {labels.shape(0), labels.shape(1), labels.shape(2)}, {voxelDims[0], voxelDims[1], voxelDims[2]}, sizeof(T)};
+}
+
+template <typename T>
+int MeshImage(const Labels<T> &labels, const VoxelDims &voxelDims, const std::string &outputFileName, float facetAngle, float facetSize,
               float facetDistance, float cellRadiusEdgeRatio, float cellSize, bool doPerturb, bool doExude, bool doLloyd) {
     nb::gil_scoped_release release;
-    return mesh_image(imageFileName.c_str(), outputFileName.c_str(), facetAngle, facetSize, facetDistance,
+    return mesh_image(ToLabelImage(labels, voxelDims), outputFileName.c_str(), facetAngle, facetSize, facetDistance,
                       cellRadiusEdgeRatio, cellSize, doPerturb, doExude, doLloyd);
 }
 
-int MeshImageSizingField(const std::string &imageFileName, const std::string &outputFileName, float facetAngle,
-                         const SizingField &facetSize, const SizingField &facetDistance, float cellRadiusEdgeRatio,
-                         const SizingField &cellSize, bool doPerturb, bool doExude, bool doLloyd) {
+template <typename T>
+int MeshImageSizingField(const Labels<T> &labels, const VoxelDims &voxelDims, const std::string &outputFileName, float facetAngle,
+                         const Field &facetSize, const Field &facetDistance, float cellRadiusEdgeRatio, const Field &cellSize,
+                         bool doPerturb, bool doExude, bool doLloyd, const std::optional<Table> &facetDistanceTable) {
+    const SizeField facetSizeField = ToSizeField(facetSize, std::nullopt);
+    const SizeField facetDistanceField = ToSizeField(facetDistance, facetDistanceTable);
+    const SizeField cellSizeField = ToSizeField(cellSize, std::nullopt);
     nb::gil_scoped_release release;
-    return mesh_image_sizing_field(imageFileName.c_str(), outputFileName.c_str(), facetAngle, facetSize.data(),
-                                   facetDistance.data(), cellRadiusEdgeRatio, cellSize.data(), doPerturb, doExude, doLloyd);
+    return mesh_image_sizing_field(ToLabelImage(labels, voxelDims), outputFileName.c_str(), facetAngle, facetSizeField,
+                                   facetDistanceField, cellRadiusEdgeRatio, cellSizeField, doPerturb, doExude, doLloyd);
 }
 
 template <typename Output, typename Input>
@@ -57,17 +90,26 @@ std::tuple<nb::ndarray<nb::numpy, std::int64_t>, nb::ndarray<nb::numpy, double>>
     return {ToRows<std::int64_t>(intersections.first, 2), ToRows<double>(intersections.second, 3)};
 }
 
+// The arrays have to be Fortran ordered already, as nanobind would copy them without noconvert
+template <typename T>
+void DefineMeshers(nb::module_ &m) {
+    m.def("mesh_image", &MeshImage<T>, nb::arg("labels").noconvert(), nb::arg("voxel_dims"), nb::arg("fn_out"),
+          nb::arg("facet_angle"), nb::arg("facet_size"), nb::arg("facet_distance"), nb::arg("cell_radius_edge_ratio"),
+          nb::arg("cell_size"), nb::arg("do_perturb") = false, nb::arg("do_exude") = false, nb::arg("do_lloyd") = false,
+          "Tetrahedral mesh of a labeled image, written to a .mesh file. Returns nonzero on failure.");
+    m.def("mesh_image_sizing_field", &MeshImageSizingField<T>, nb::arg("labels").noconvert(), nb::arg("voxel_dims"),
+          nb::arg("fn_out"), nb::arg("facet_angle"), nb::arg("facet_size"), nb::arg("facet_distance"),
+          nb::arg("cell_radius_edge_ratio"), nb::arg("cell_size"), nb::arg("do_perturb") = false,
+          nb::arg("do_exude") = false, nb::arg("do_lloyd") = false,
+          nb::arg("facet_distance_table") = nb::none(),
+          "As mesh_image, with sizes and distances given per voxel. The facet distances may be indices into a table.");
+}
+
 } // namespace
 
 NB_MODULE(_cgal, m) {
-    m.def("mesh_image", &MeshImage, nb::arg("fn_image"), nb::arg("fn_out"), nb::arg("facet_angle"), nb::arg("facet_size"),
-          nb::arg("facet_distance"), nb::arg("cell_radius_edge_ratio"), nb::arg("cell_size"), nb::arg("do_perturb") = false,
-          nb::arg("do_exude") = false, nb::arg("do_lloyd") = false,
-          "Tetrahedral mesh of a labeled .inr image, written to a .mesh file. Returns nonzero on failure.");
-    m.def("mesh_image_sizing_field", &MeshImageSizingField, nb::arg("fn_image"), nb::arg("fn_out"), nb::arg("facet_angle"),
-          nb::arg("facet_size"), nb::arg("facet_distance"), nb::arg("cell_radius_edge_ratio"), nb::arg("cell_size"),
-          nb::arg("do_perturb") = false, nb::arg("do_exude") = false, nb::arg("do_lloyd") = false,
-          "As mesh_image, with sizes and distances given per voxel");
+    DefineMeshers<std::uint8_t>(m);
+    DefineMeshers<std::uint16_t>(m);
     m.def("segment_triangle_intersection", &SegmentTriangleIntersection, nb::arg("vertices"), nb::arg("faces"),
           nb::arg("segment_start"), nb::arg("segment_end"),
           "The segment and triangle of each intersection between line segments and a triangle mesh, and its position");

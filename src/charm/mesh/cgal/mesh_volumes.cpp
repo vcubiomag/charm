@@ -30,9 +30,26 @@ typedef Mesh_criteria_img::Cell_criteria     Cell_criteria_img;
 
 namespace params = CGAL::parameters;
 
+// CGAL reads the labels in place rather than from a file, which would keep a copy of the image through the meshing
+static CGAL::Image_3 wrap_image(const LabelImage &labels)
+{
+  CGAL::_image *im = CGAL::_initImage();
+  im->xdim = labels.shape[0];
+  im->ydim = labels.shape[1];
+  im->zdim = labels.shape[2];
+  im->vx = labels.voxel_dims[0];
+  im->vy = labels.voxel_dims[1];
+  im->vz = labels.voxel_dims[2];
+  im->wdim = labels.word_size;
+  im->wordKind = CGAL::WK_FIXED;
+  im->sign = CGAL::SGN_UNSIGNED;
+  im->data = const_cast<void *>(labels.data);
+  return CGAL::Image_3(im, CGAL::Image_3::DO_NOT_OWN_THE_DATA);
+}
+
 
 int mesh_image(
-  const char *fn_image,
+  const LabelImage &labels,
   const char *fn_out,
   float facet_angle,
   float facet_size,
@@ -44,11 +61,7 @@ int mesh_image(
   bool do_lloyd
 )
 {
-  CGAL::Image_3 image;
-  if(!image.read(fn_image)){
-    std::cerr << "Error: Cannot read file " <<  fn_image << std::endl;
-    return EXIT_FAILURE;
-  }
+  CGAL::Image_3 image = wrap_image(labels);
 
   CGAL::get_default_random() = CGAL::Random(0);
 
@@ -84,7 +97,7 @@ struct Sizing_field
     double tx, ty, tz;
     double vx, vy, vz;
     std::size_t sx, sy, sz;
-    const float *sizing_field_image;
+    SizeField sizing_field_image;
 
     FT operator()(const Point_3 &p, const int, const Index&) const
     {
@@ -102,23 +115,19 @@ struct Sizing_field
 };
 
 int mesh_image_sizing_field(
-  const char *fn_image,
+  const LabelImage &labels,
   const char *fn_out,
   float facet_angle,
-  const float *facet_size,
-  const float *facet_distance,
+  const SizeField &facet_size,
+  const SizeField &facet_distance,
   float cell_radius_edge_ratio,
-  const float *cell_size,
+  const SizeField &cell_size,
   bool do_perturb,
   bool do_exude,
   bool do_lloyd
 )
 {
-  CGAL::Image_3 image;
-  if(!image.read(fn_image)){
-    std::cerr << "Error: Cannot read file " <<  fn_image << std::endl;
-    return EXIT_FAILURE;
-  }
+  CGAL::Image_3 image = wrap_image(labels);
 
   CGAL::get_default_random() = CGAL::Random(0);
 

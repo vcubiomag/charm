@@ -16,6 +16,7 @@ from charm.logging import (
     log_to_file,
     log_uncaught_exceptions,
     logger,
+    stage_initializer,
     worker_initializer,
 )
 from charm.mesh.element_tags import ElementTags
@@ -27,9 +28,9 @@ from charm.resources import config_file, templates
 from charm.segmentation import charm_utils, gems, segmentation_utils
 from charm.settings import read_ini
 from charm.subject import HEMISPHERES, SubjectFiles
+from charm.surface.worker import spherical_registration
 from charm.utils import _thickness, nifti, transformations
-from charm.utils.memory import trim_heap
-from charm.utils.parallel import BackgroundTasks
+from charm.utils.parallel import BackgroundTasks, WorkerProcess
 from charm.utils.timing import format_time
 
 
@@ -118,35 +119,39 @@ def run(
         if use_transform:
             use_transform = _read_transform(use_transform)
 
-        _prepare_inputs(sub_files, T1, T2, registerT2, force_qform, force_sform)
-
-        os.makedirs(sub_files.segmentation_folder, exist_ok=True)
-
-        # Only the atlas registration and the segmentation read the denoised scans
-        if settings["preprocess"]["denoise"] and (initatlas or segment):
-            logger.info("Denoising the T1 input and saving.")
-            charm_utils.denoise_input_and_save(sub_files.reference_volume, sub_files.T1_denoised)
-            if os.path.exists(sub_files.T2_reg):
-                logger.info("Denoising the registered T2 and saving.")
-                charm_utils.denoise_input_and_save(sub_files.T2_reg, sub_files.T2_reg_denoised)
-
-        num_threads = settings["general"]["threads"]
-        if isinstance(num_threads, int) and num_threads > 0:
-            gems.set_number_of_threads(num_threads)
-            _thickness.set_number_of_threads(num_threads)
-            logger.info(f"Using {num_threads} threads, instead of all available.")
-
-        atlas = _setup_atlas(settings["samseg"], sub_files.T2_reg, usesettings)
-
-        if initatlas:
-            _register_atlas(sub_files, settings, atlas, noneck, init_transform, use_transform)
-        if segment:
-            _segment(sub_files, settings, atlas, debug)
-            trim_heap()
         registrations = None
         try:
-            if create_surfaces:
-                registrations = _create_surfaces(sub_files, settings, atlas)
+            # The stages before the mesh run in processes of their own, as the mesh takes the most memory and whatever
+            # they leave behind comes on top
+            with _stage_worker(sub_files, create_surfaces) as surface_worker:
+                with _stage_worker(sub_files, initatlas or segment) as segmentation_worker:
+                    _prepare_inputs(sub_files, T1, T2, registerT2, force_qform, force_sform)
+
+                    os.makedirs(sub_files.segmentation_folder, exist_ok=True)
+
+                    num_threads = settings["general"]["threads"]
+                    if isinstance(num_threads, int) and num_threads > 0:
+                        gems.set_number_of_threads(num_threads)
+                        _thickness.set_number_of_threads(num_threads)
+                        logger.info(f"Using {num_threads} threads, instead of all available.")
+
+                    atlas = _setup_atlas(settings["samseg"], sub_files.T2_reg, usesettings)
+
+                    if segmentation_worker is not None:
+                        segmentation_worker.run(
+                            _segmentation_stage,
+                            sub_files,
+                            settings,
+                            atlas,
+                            noneck,
+                            init_transform,
+                            use_transform,
+                            initatlas,
+                            segment,
+                            debug,
+                        )
+                if surface_worker is not None:
+                    registrations = _create_surfaces(surface_worker, sub_files, settings, atlas)
             if mesh_image:
                 _create_mesh(sub_files, settings, debug)
         except BaseException:
@@ -162,6 +167,39 @@ def run(
 
         logger.info(f"charm run finished: {time.asctime()}")
         logger.info(f"Total running time: {format_time(time.perf_counter() - start)}")
+
+
+@contextlib.contextmanager
+def _stage_worker(sub_files, is_needed):
+    if not is_needed:
+        yield None
+        return
+    with WorkerProcess(_preload, stage_initializer, (sub_files.charm_log, console_logging_enabled())) as worker:
+        yield worker
+
+
+def _preload():
+    # Unpickling this function imports this module. Torch takes a while on top.
+    import charm.surface.estimation  # noqa: F401
+
+
+def _segmentation_stage(sub_files, settings, atlas, noneck, init_transform, use_transform, initatlas, segment, debug):
+    num_threads = settings["general"]["threads"]
+    if isinstance(num_threads, int) and num_threads > 0:
+        gems.set_number_of_threads(num_threads)
+
+    # Only the atlas registration and the segmentation read the denoised scans
+    if settings["preprocess"]["denoise"]:
+        logger.info("Denoising the T1 input and saving.")
+        charm_utils.denoise_input_and_save(sub_files.reference_volume, sub_files.T1_denoised)
+        if os.path.exists(sub_files.T2_reg):
+            logger.info("Denoising the registered T2 and saving.")
+            charm_utils.denoise_input_and_save(sub_files.T2_reg, sub_files.T2_reg_denoised)
+
+    if initatlas:
+        _register_atlas(sub_files, settings, atlas, noneck, init_transform, use_transform)
+    if segment:
+        _segment(sub_files, settings, atlas, debug)
 
 
 def _prepare_inputs(sub_files, T1, T2, registerT2, force_qform, force_sform):
@@ -320,7 +358,7 @@ def _segment(sub_files, settings, atlas, debug):
     shutil.copyfile(templates.final_tissues_LUT, fn_LUT)
 
 
-def _create_surfaces(sub_files, settings, atlas):
+def _create_surfaces(worker, sub_files, settings, atlas):
     logger.info("Starting surface creation")
     start = time.perf_counter()
 
@@ -329,6 +367,33 @@ def _create_surfaces(sub_files, settings, atlas):
 
     os.makedirs(sub_files.surface_folder, exist_ok=True)
 
+    worker.run(_estimate_surfaces, sub_files, surface_settings)
+
+    # Each hemisphere is independent, so they run side by side. Nothing but the report comes after them, so they also
+    # run alongside the rest of the pipeline.
+    logger.info("Generating spherical registrations")
+    registrations = BackgroundTasks(
+        surface_settings["spherical_registration_process_pool"],
+        spherical_registration,
+        itertools.product([sub_files], HEMISPHERES),
+        initializer=worker_initializer if console_logging_enabled() else None,
+    )
+
+    if surface_settings["update_segmentation_from_surfaces"]:
+        logger.info("Updating the segmentation using the cortical surfaces")
+
+        worker.run(
+            charm_utils.update_labeling_from_cortical_surfaces,
+            sub_files,
+            _fs_lut_labels_to_fs_lut_values(surface_settings["update_segmentation_protect"]),
+            tissue_map_simnibs,
+        )
+
+    logger.info(f"Surface creation : {format_time(time.perf_counter() - start)}")
+    return registrations
+
+
+def _estimate_surfaces(sub_files, surface_settings):
     logger.info("Estimating cortical surfaces")
 
     from charm.surface import estimation
@@ -359,30 +424,6 @@ def _create_surfaces(sub_files, settings, atlas):
     _write_gifti(central["rh"], sub_files, "central", "rh")
     _write_vertex_data_as_curv(curv, sub_files)
 
-    # Each hemisphere is independent, so they run side by side. Nothing but the report comes after them, so they also
-    # run alongside the rest of the pipeline.
-    logger.info("Generating spherical registrations")
-    from charm.surface.registration import spherical_registration
-
-    registrations = BackgroundTasks(
-        surface_settings["spherical_registration_process_pool"],
-        spherical_registration,
-        itertools.product([sub_files], HEMISPHERES),
-        initializer=worker_initializer if console_logging_enabled() else None,
-    )
-
-    if surface_settings["update_segmentation_from_surfaces"]:
-        logger.info("Updating the segmentation using the cortical surfaces")
-
-        charm_utils.update_labeling_from_cortical_surfaces(
-            sub_files,
-            _fs_lut_labels_to_fs_lut_values(surface_settings["update_segmentation_protect"]),
-            tissue_map_simnibs,
-        )
-
-    logger.info(f"Surface creation : {format_time(time.perf_counter() - start)}")
-    return registrations
-
 
 def _create_mesh(sub_files, settings, debug):
     logger.info("Starting mesh")
@@ -400,8 +441,11 @@ def _create_mesh(sub_files, settings, debug):
     skin_tag = mesh_settings["skin_tag"] or None
     logger.info(f"Using skin tag: {skin_tag}")
 
+    # Not bound to a name, for create_mesh to release it after padding it
+    labels = [label_buffer]
+    del label_buffer
     final_mesh = create_mesh(
-        label_buffer,
+        labels.pop(),
         label_affine,
         elem_sizes=mesh_settings["elem_sizes"],
         smooth_size_field=mesh_settings["smooth_size_field"],

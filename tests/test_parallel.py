@@ -1,6 +1,6 @@
 import pytest
 
-from charm.utils.parallel import BackgroundTasks
+from charm.utils.parallel import BackgroundTasks, WorkerProcess
 
 
 def _square(x):
@@ -18,3 +18,14 @@ def test_results_come_back_in_order():
 def test_exceptions_reach_the_caller():
     with pytest.raises(ValueError):
         BackgroundTasks(2, _fail, [(1,)]).wait()
+
+
+def _nothing():
+    pass
+
+
+def test_worker_process_returns_results_and_raises():
+    with WorkerProcess(_nothing) as worker:
+        assert worker.run(_square, 3) == 9
+        with pytest.raises(ValueError):
+            worker.run(_fail, 1)
