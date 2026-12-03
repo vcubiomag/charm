@@ -192,8 +192,28 @@ def estimate_parameters(
     return samseg.fitted_model(parameter_filename)
 
 
+def _upsample(image_name, upsampled_name, segmentation_input_name, form_codes):
+    image = nifti.load(image_name)
+    resampled, affine, _ = resample_vol(image.get_fdata(caching="unchanged"), image.affine, 0.5, order=1)
+    nifti.save(nib.Nifti1Image(resampled.astype(np.float32), affine), segmentation_input_name)
+
+    upsampled = nib.Nifti1Image(resampled, affine)
+    set_forms(upsampled, affine, form_codes)
+    upsampled.set_data_dtype(np.int16)
+    nifti.save(upsampled, upsampled_name)
+    return affine
+
+
+def set_forms(image, affine, form_codes):
+    qform_code, sform_code = form_codes
+    image.set_qform(affine, qform_code)
+    image.set_sform(affine, sform_code)
+
+
 def post_process_segmentation(
     bias_corrected_image_names,
+    upsampled_image_names,
+    form_codes,
     tissue_settings,
     csf_factor,
     model,
@@ -203,23 +223,18 @@ def post_process_segmentation(
     upper_mask,
     debug=False,
 ):
-    """Returns the cleaned upsampled tissues and the upsampled images, for the caller to write out."""
+    """Writes the upsampled images, and returns the cleaned upsampled tissues and their affine."""
     logger.info("Upsampling bias corrected images.")
-    upsampled_images = []
-    for bias_corrected in bias_corrected_image_names:
-        corrected_input = nifti.load(bias_corrected)
-        resampled_input, new_affine, _ = resample_vol(corrected_input.get_fdata(), corrected_input.affine, 0.5, order=1)
-        upsampled_images.append(nib.Nifti1Image(resampled_input, new_affine))
-
     # segment_upsampled reads from files, which needn't be compressed for it
     with tempfile.TemporaryDirectory() as temporary_directory:
-        upsampled_image_names = []
-        for number, image in enumerate(upsampled_images):
-            name = os.path.join(temporary_directory, f"upsampled_{number}.nii")
-            nifti.save(nib.Nifti1Image(image.get_fdata(dtype=np.float32), image.affine), name)
-            upsampled_image_names.append(name)
+        segmentation_inputs = []
+        for number, names in enumerate(zip(bias_corrected_image_names, upsampled_image_names)):
+            segmentation_inputs.append(os.path.join(temporary_directory, f"upsampled_{number}.nii"))
+            affine = _upsample(*names, segmentation_inputs[-1], form_codes)
+            if number == 0:
+                affine_upsampled = affine
         upsampled_tissues, upper_part = segmentation_utils.segment_upsampled(
-            upsampled_image_names,
+            segmentation_inputs,
             tissue_settings,
             model,
             transformed_template_name,
@@ -227,7 +242,6 @@ def post_process_segmentation(
             csf_factor,
         )
 
-    affine_upsampled = upsampled_images[0].affine
     if debug:
         nifti.save(nib.Nifti1Image(upsampled_tissues, affine_upsampled), before_morpho_name)
 
@@ -237,7 +251,7 @@ def post_process_segmentation(
     del upper_part_im
 
     upsampled_tissues = _morphological_operations(upsampled_tissues, upper_part, tissue_settings["simnibs_tissues"])
-    return upsampled_tissues, upsampled_images
+    return upsampled_tissues, affine_upsampled
 
 
 def _clean_brain(label_img, tissues, unass, se, se_n, vol_limit=10):

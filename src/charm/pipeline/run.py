@@ -28,6 +28,7 @@ from charm.segmentation import charm_utils, gems, segmentation_utils
 from charm.settings import read_ini
 from charm.subject import HEMISPHERES, SubjectFiles
 from charm.utils import _thickness, nifti, transformations
+from charm.utils.memory import trim_heap
 from charm.utils.parallel import BackgroundTasks
 from charm.utils.timing import format_time
 
@@ -117,19 +118,7 @@ def run(
         if use_transform:
             use_transform = _read_transform(use_transform)
 
-        if T1:
-            image = _load_input(T1, force_qform, force_sform)
-            image.set_data_dtype(np.float32)
-            nifti.save(image, sub_files.reference_volume)
-        if T2:
-            image = _load_input(T2, force_qform, force_sform)
-            if registerT2:
-                # T2_reg doubles as the temporary file of the T2 with fixed q- and s-forms
-                nifti.save(image, sub_files.T2_reg)
-                charm_utils.register_t1_t2(sub_files.reference_volume, sub_files.T2_reg, sub_files.T2_reg)
-            else:
-                image.set_data_dtype(np.float32)
-                nifti.save(image, sub_files.T2_reg)
+        _prepare_inputs(sub_files, T1, T2, registerT2, force_qform, force_sform)
 
         os.makedirs(sub_files.segmentation_folder, exist_ok=True)
 
@@ -153,6 +142,7 @@ def run(
             _register_atlas(sub_files, settings, atlas, noneck, init_transform, use_transform)
         if segment:
             _segment(sub_files, settings, atlas, debug)
+            trim_heap()
         registrations = None
         try:
             if create_surfaces:
@@ -172,6 +162,22 @@ def run(
 
         logger.info(f"charm run finished: {time.asctime()}")
         logger.info(f"Total running time: {format_time(time.perf_counter() - start)}")
+
+
+def _prepare_inputs(sub_files, T1, T2, registerT2, force_qform, force_sform):
+    if T1:
+        image = _load_input(T1, force_qform, force_sform)
+        image.set_data_dtype(np.float32)
+        nifti.save(image, sub_files.reference_volume)
+    if T2:
+        image = _load_input(T2, force_qform, force_sform)
+        if registerT2:
+            # T2_reg doubles as the temporary file of the T2 with fixed q- and s-forms
+            nifti.save(image, sub_files.T2_reg)
+            charm_utils.register_t1_t2(sub_files.reference_volume, sub_files.T2_reg, sub_files.T2_reg)
+        else:
+            image.set_data_dtype(np.float32)
+            nifti.save(image, sub_files.T2_reg)
 
 
 def _register_atlas(
@@ -283,11 +289,19 @@ def _segment(sub_files, settings, atlas, debug):
         segment_parameters_and_inputs,
     )
 
+    # The upsampled segmentation only needs the parameters
+    segment_parameters_and_inputs.image_buffers = None
+    segment_parameters_and_inputs.bias_fields = None
+
     logger.info("Post-processing segmentation")
     os.makedirs(sub_files.label_prep_folder, exist_ok=True)
 
-    cleaned_upsampled_tissues, upsampled_images = charm_utils.post_process_segmentation(
+    reference = nifti.load_nifti(sub_files.reference_volume)
+    form_codes = (reference.get_qform(coded=True)[1], reference.get_sform(coded=True)[1])
+    cleaned_upsampled_tissues, affine_upsampled = charm_utils.post_process_segmentation(
         bias_corrected_image_names,
+        (sub_files.T1_upsampled, sub_files.T2_upsampled),
+        form_codes,
         tissue_settings,
         csf_factor,
         segment_parameters_and_inputs,
@@ -298,23 +312,9 @@ def _segment(sub_files, settings, atlas, debug):
         debug=debug,
     )
 
-    reference = nifti.load_nifti(sub_files.reference_volume)
-    scode = reference.get_sform(coded=True)[1]
-    qcode = reference.get_qform(coded=True)[1]
-    affine_upsampled = upsampled_images[0].affine
-    upsampled_names = (sub_files.T1_upsampled, sub_files.T2_upsampled)
-
     upsampled_tissues = nib.Nifti1Image(cleaned_upsampled_tissues, affine_upsampled)
-    for image, name in zip(
-        (upsampled_tissues, *upsampled_images), (sub_files.tissue_labeling_upsampled, *upsampled_names)
-    ):
-        image.set_qform(affine_upsampled, qcode)
-        image.set_sform(affine_upsampled, scode)
-        if image is not upsampled_tissues:
-            image.set_data_dtype(np.int16)
-        nifti.save(image, name)
-
-    del cleaned_upsampled_tissues
+    charm_utils.set_forms(upsampled_tissues, affine_upsampled, form_codes)
+    nifti.save(upsampled_tissues, sub_files.tissue_labeling_upsampled)
 
     fn_LUT = sub_files.tissue_labeling_upsampled.rsplit(".", 2)[0] + "_LUT.txt"
     shutil.copyfile(templates.final_tissues_LUT, fn_LUT)
@@ -387,12 +387,14 @@ def _create_surfaces(sub_files, settings, atlas):
 def _create_mesh(sub_files, settings, debug):
     logger.info("Starting mesh")
     label_image = nifti.load(sub_files.tissue_labeling_upsampled)
-    label_buffer = np.round(label_image.get_fdata()).astype(np.uint16)  # meshing requires uint16
+    label_buffer = np.round(np.asanyarray(label_image.dataobj)).astype(np.uint16)  # meshing requires uint16
     label_affine = label_image.affine
     # Cropping reduces memory use.
     label_buffer, label_affine, _ = transformations.crop_vol(
         label_buffer, label_affine, label_buffer > 0, thickness_boundary=5
     )
+    # The crop is a view, which keeps all of the volume
+    label_buffer = label_buffer.copy(order="F")
 
     mesh_settings = settings["mesh"]
     skin_tag = mesh_settings["skin_tag"] or None

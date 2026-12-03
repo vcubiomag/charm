@@ -405,6 +405,32 @@ def test_cream_layer_matches_voxelwise_dilation(touches_border):
     np.testing.assert_array_equal(distance_field, expected[2])
 
 
+def test_likeliest_tags_match_map_coordinates():
+    rng = np.random.default_rng(0)
+    # One voxel thin along an axis, and points on grid lines, on both faces and outside of the volume
+    for shape in ((7, 8, 9), (1, 6, 5)):
+        vol = rng.integers(0, 5, shape).astype(np.uint16)
+        extent = np.array(shape)[:, None]
+        coords = np.hstack(
+            [
+                rng.uniform(-1, extent, (3, 4000)),
+                rng.integers(-1, extent + 1, (3, 2000)).astype(float),
+                rng.integers(0, 2 * extent - 1, (3, 2000)) / 2,
+            ]
+        )
+        tags = np.array([1, 2, 3, 4, 9], dtype=np.int32)
+
+        expected = np.zeros(coords.shape[1], dtype=tags.dtype)
+        expected_p = np.zeros(coords.shape[1], dtype=np.float32)
+        for tag in tags:
+            p = scipy.ndimage.map_coordinates((vol == tag).astype(np.float32), coords, output=np.float32, order=1)
+            is_better = p > expected_p
+            expected[is_better] = tag
+            expected_p[is_better] = p[is_better]
+
+        np.testing.assert_array_equal(meshing._likeliest_tags(vol, coords, tags, chunk_size=1000), expected)
+
+
 def test_row_modes_match_counting():
     rows = np.random.default_rng(0).integers(0, 5, size=(500, 9))
     modes, counts = meshing._row_modes(rows)

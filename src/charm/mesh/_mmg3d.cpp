@@ -29,16 +29,6 @@ static nb::ndarray<nb::numpy, T> to_numpy(std::vector<T> &&data, Shape... shape)
   return nb::ndarray<nb::numpy, T>(owner->data(), sizeof...(shape), dims, deleter);
 }
 
-template <typename T>
-static std::vector<MMG5_int> to_mmg_int(const T *data, size_t size) {
-  return std::vector<MMG5_int>(data, data + size);
-}
-
-template <typename T>
-static std::vector<int64_t> to_int64(const std::vector<T> &data) {
-  return std::vector<int64_t>(data.begin(), data.end());
-}
-
 class MmgMesh {
 public:
   MmgMesh() {
@@ -62,13 +52,13 @@ static void check(int ok, const char *what) {
 }
 
 using Doubles = nb::ndarray<nb::numpy, double>;
-using Integers = nb::ndarray<nb::numpy, int64_t>;
+using Integers = nb::ndarray<nb::numpy, MMG5_int>;
 
 // Improve a tetrahedral mesh in place of running `mmg3d_O3 -nosurf -nofem -rmc`.
 // Node numbers are 1-based, as in Msh.
-static std::tuple<Doubles, Integers, Integers, Integers, Integers> remesh(Rows<double, 3> nodes, Rows<int64_t, 4> tetrahedra,
-                        Column<int64_t> tetrahedra_tags, Rows<int64_t, 3> triangles,
-                        Column<int64_t> triangles_tags,
+static std::tuple<Doubles, Integers, Integers, Integers, Integers> remesh(Rows<double, 3> nodes, Rows<MMG5_int, 4> tetrahedra,
+                        Column<MMG5_int> tetrahedra_tags, Rows<MMG5_int, 3> triangles,
+                        Column<MMG5_int> triangles_tags,
                         std::optional<Column<double>> sizing, double hgrad,
                         std::optional<double> hmin, std::optional<double> hsiz,
                         bool noinsert, int verbosity) {
@@ -81,14 +71,15 @@ static std::tuple<Doubles, Integers, Integers, Integers, Integers> remesh(Rows<d
   if (sizing && sizing->shape(0) != nodes.shape(0))
     throw std::invalid_argument("sizing needs exactly one value per node");
 
-  std::vector<double> coords(nodes.data(), nodes.data() + 3 * n_nodes);
-  auto tets = to_mmg_int(tetrahedra.data(), 4 * n_tetrahedra);
-  auto tet_refs = to_mmg_int(tetrahedra_tags.data(), n_tetrahedra);
-  auto tris = to_mmg_int(triangles.data(), 3 * n_triangles);
-  auto tri_refs = to_mmg_int(triangles_tags.data(), n_triangles);
+  // mmg takes the arrays to copy from as pointers to non-const
+  auto *coords = const_cast<double *>(nodes.data());
+  auto *tets = const_cast<MMG5_int *>(tetrahedra.data());
+  auto *tet_refs = const_cast<MMG5_int *>(tetrahedra_tags.data());
+  auto *tris = const_cast<MMG5_int *>(triangles.data());
+  auto *tri_refs = const_cast<MMG5_int *>(triangles_tags.data());
 
   MmgMesh m;
-  std::vector<int64_t> out_tets, out_tet_tags, out_tris, out_tri_tags;
+  std::vector<MMG5_int> out_tets, out_tet_tags, out_tris, out_tri_tags;
   std::vector<double> out_nodes;
   MMG5_int np, ne, nt;
   {
@@ -96,10 +87,10 @@ static std::tuple<Doubles, Integers, Integers, Integers, Integers> remesh(Rows<d
 
     check(MMG3D_Set_meshSize(m.mesh, n_nodes, n_tetrahedra, 0, n_triangles, 0, 0),
           "Set_meshSize");
-    check(MMG3D_Set_vertices(m.mesh, coords.data(), nullptr), "Set_vertices");
-    check(MMG3D_Set_tetrahedra(m.mesh, tets.data(), tet_refs.data()), "Set_tetrahedra");
+    check(MMG3D_Set_vertices(m.mesh, coords, nullptr), "Set_vertices");
+    check(MMG3D_Set_tetrahedra(m.mesh, tets, tet_refs), "Set_tetrahedra");
     if (n_triangles > 0)
-      check(MMG3D_Set_triangles(m.mesh, tris.data(), tri_refs.data()), "Set_triangles");
+      check(MMG3D_Set_triangles(m.mesh, tris, tri_refs), "Set_triangles");
 
     check(MMG3D_Set_solSize(m.mesh, m.met, MMG5_Vertex, sizing ? n_nodes : 0, MMG5_Scalar),
           "Set_solSize");
@@ -128,17 +119,15 @@ static std::tuple<Doubles, Integers, Integers, Integers, Integers> remesh(Rows<d
     out_nodes.resize(3 * np);
     check(MMG3D_Get_vertices(m.mesh, out_nodes.data(), nullptr, nullptr, nullptr), "Get_vertices");
 
-    std::vector<MMG5_int> raw_tets(4 * ne), raw_tet_refs(ne), raw_tris(3 * nt), raw_tri_refs(nt);
-    check(MMG3D_Get_tetrahedra(m.mesh, raw_tets.data(), raw_tet_refs.data(), nullptr),
+    out_tets.resize(4 * ne);
+    out_tet_tags.resize(ne);
+    check(MMG3D_Get_tetrahedra(m.mesh, out_tets.data(), out_tet_tags.data(), nullptr),
           "Get_tetrahedra");
+    out_tris.resize(3 * nt);
+    out_tri_tags.resize(nt);
     if (nt > 0)
-      check(MMG3D_Get_triangles(m.mesh, raw_tris.data(), raw_tri_refs.data(), nullptr),
+      check(MMG3D_Get_triangles(m.mesh, out_tris.data(), out_tri_tags.data(), nullptr),
             "Get_triangles");
-
-    out_tets = to_int64(raw_tets);
-    out_tet_tags = to_int64(raw_tet_refs);
-    out_tris = to_int64(raw_tris);
-    out_tri_tags = to_int64(raw_tri_refs);
   }
 
   return {to_numpy(std::move(out_nodes), np, 3), to_numpy(std::move(out_tets), ne, 4),

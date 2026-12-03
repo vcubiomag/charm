@@ -12,14 +12,17 @@ class BackgroundTasks:
             max_workers=n_workers, mp_context=mp.get_context("spawn"), initializer=initializer
         )
         self._futures = [self._executor.submit(fn, *args) for args in iterable]
+        # Lets the workers exit, and release their memory, once the tasks are done rather than when they are waited for
+        self._executor.shutdown(wait=False)
 
     def wait(self) -> list:
         """The results in order, raising the first exception of a task if any."""
         try:
             return [future.result() for future in self._futures]
         finally:
-            self._executor.shutdown(cancel_futures=True)
+            self.cancel()
 
     def cancel(self) -> None:
         """Drop the tasks not started yet, without waiting for the others."""
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        for future in self._futures:
+            future.cancel()

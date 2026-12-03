@@ -123,7 +123,7 @@ class Samseg:
 
         # Zeroing intensities outside a rough brain mask makes every later computation skip them
         specification = self.model_specification
-        self.image_buffers, self.mask = mask_out_background(
+        self.mask = mask_out_background(
             self.image_buffers,
             self.image_file_names,
             specification.atlas_file_name,

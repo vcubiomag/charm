@@ -13,7 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 import nibabel as nib
 from nibabel.spatialimages import SpatialImage
 
-_CHUNK_SIZE = 1 << 23
+# glibc keeps the memory that a thread frees in the arena of the thread after it exits. Small chunks keep little in each.
+_CHUNK_SIZE = 1 << 20
 # nibabel's own default, which trades a few percent of size for speed
 _COMPRESSION_LEVEL = 1
 
@@ -48,11 +49,8 @@ def save(image, filename):
 
     data = memoryview(image.to_bytes())
     chunks = [data[start : start + _CHUNK_SIZE] for start in range(0, len(data), _CHUNK_SIZE)] or [data]
-    with ThreadPoolExecutor() as executor:
-        deflated = list(executor.map(_deflate, chunks, [i == len(chunks) - 1 for i in range(len(chunks))]))
-
-    with open(filename, "wb") as f:
+    with open(filename, "wb") as f, ThreadPoolExecutor() as executor:
         # gzip header with no name and no time stamp, as nibabel writes it
         f.write(b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff")
-        f.writelines(deflated)
+        f.writelines(executor.map(_deflate, chunks, [i == len(chunks) - 1 for i in range(len(chunks))]))
         f.write(struct.pack("<II", zlib.crc32(data) & 0xFFFFFFFF, len(data) & 0xFFFFFFFF))

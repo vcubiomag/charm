@@ -1,7 +1,7 @@
+import itertools
 import os
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import nibabel as nib
 import numpy as np
@@ -24,6 +24,7 @@ from charm.mesh.msh import (
 )
 from charm.utils import nifti, transformations
 from charm.utils._thickness import calc_thickness
+from charm.utils.memory import trim_heap
 from charm.utils.morphology import dilate_cross, dilate_cube
 from charm.utils.timing import format_time
 from charm.utils.transformations import get_vox_size
@@ -57,7 +58,7 @@ def _write_inr(image, voxel_dims, fn_out):
         # INR headers are padded to 256 bytes
         header += (252 - len(header)) * b"\n" + b"##}\n"
         f.write(header)
-        f.write(image.tobytes(order="F"))
+        np.asfortranarray(image).T.tofile(f)
 
 
 def _mesh_image(
@@ -838,6 +839,39 @@ def _split_spikes(m, splitlist):
     return np.concatenate([tets for split in splits for tets in split]) if splits else np.empty(0, dtype="int32")
 
 
+def _likeliest_tags(vol, coords, tags, chunk_size=1 << 18):
+    """The tag with the highest probability at each of the (3, n) voxel coordinates, the lowest of them for a tie, or 0
+    without any. The probability of a tag is the linear interpolation of vol == tag."""
+    # Interpolating with scipy.ndimage.map_coordinates would need a copy of the volume for every tag
+    last = np.array(vol.shape)[:, None] - 1
+    best_tag = np.zeros(coords.shape[1], dtype=tags.dtype)
+    for start in range(0, coords.shape[1], chunk_size):
+        chunk = coords[:, start : start + chunk_size]
+        is_inside = ((chunk >= 0) & (chunk <= last)).all(axis=0)
+        chunk = np.where(is_inside, chunk, 0.0)
+        lower = np.floor(chunk).astype(np.intp)
+        upper = np.minimum(lower + 1, last)
+        fraction = chunk - lower
+        corners = []
+        for corner in itertools.product((False, True), repeat=3):
+            labels = vol[tuple(np.where(is_upper, upper[a], lower[a]) for a, is_upper in enumerate(corner))]
+            weights = [fraction[a] if is_upper else 1.0 - fraction[a] for a, is_upper in enumerate(corner)]
+            corners.append((labels, weights[0] * weights[1] * weights[2] * is_inside))
+
+        best = np.zeros(chunk.shape[1], dtype=tags.dtype)
+        best_p = np.zeros(chunk.shape[1], dtype=np.float32)
+        for tag in tags:
+            p = np.zeros(chunk.shape[1])
+            for labels, weight in corners:
+                p += weight * (labels == tag)
+            p = p.astype(np.float32)
+            is_better = p > best_p
+            best[is_better] = tag
+            best_p[is_better] = p[is_better]
+        best_tag[start : start + chunk_size] = best
+    return best_tag
+
+
 def update_tag_from_label_img(m, adj_tets, vol, affine, label_GM=None, label_CSF=None):
     """Relabels tetrahedra that both
         * more likely belong to another label, based on the label image
@@ -870,19 +904,7 @@ def update_tag_from_label_img(m, adj_tets, vol, affine, label_GM=None, label_CSF
       a few GM spikes)
     * updates tag1 and tag2 of m.elm
     """
-    best_tag = np.zeros_like(m.elm.tag1)
-    best_tag_p = np.zeros_like(m.elm.tag1, dtype=np.float32)
-    coords = element_grid_coordinates(m, vol.shape, affine)
-    tags = np.unique(m.elm.tag1)
-
-    def interpolate(tag):
-        return scipy.ndimage.map_coordinates((vol == tag).astype(np.float32), coords, output=np.float32, order=1)
-
-    with ThreadPoolExecutor() as executor:
-        for i, p in zip(tags, executor.map(interpolate, tags)):
-            idx = p > best_tag_p
-            best_tag[idx] = i
-            best_tag_p[idx] = p[idx]
+    best_tag = _likeliest_tags(vol, element_grid_coordinates(m, vol.shape, affine), np.unique(m.elm.tag1))
 
     def get_nr_diff_tag(tag, adj_tets):
         adj_labels = tag[adj_tets]
@@ -1199,7 +1221,7 @@ def _spatially_ordered(nodes, tetrahedra, tetrahedra_tags, triangles):
     # visits elements through their neighbors. Sorting more than halves its run
     # time on a 4M tetrahedra head mesh, ahead of mmg's own Scotch renumbering.
     node_order = np.argsort(_morton_code(nodes), kind="stable")
-    new_number = np.empty_like(node_order)
+    new_number = np.empty(len(node_order), dtype=tetrahedra.dtype)
     new_number[node_order] = np.arange(1, len(node_order) + 1)
 
     nodes = nodes[node_order]
@@ -1237,16 +1259,16 @@ def _run_mmg(m, repeats=2, mmg_noinsert=True):
         is_tet = m.elm.elm_type == 4
         nodes, tets, tet_tags, tris = _spatially_ordered(
             m.nodes.node_coord.astype(np.float64),
-            m.elm.node_number_list[is_tet].astype(np.int64),
-            m.elm.tag1[is_tet].astype(np.int64),
-            m.elm.node_number_list[is_tri, :3].astype(np.int64),
+            m.elm.node_number_list[is_tet].astype(np.int32),
+            m.elm.tag1[is_tet].astype(np.int32),
+            m.elm.node_number_list[is_tri, :3].astype(np.int32),
         )
         nodes, tets, tet_tags, tris, tri_tags = remesh(
             np.ascontiguousarray(nodes),
             np.ascontiguousarray(tets),
             np.ascontiguousarray(tet_tags),
             np.ascontiguousarray(tris),
-            np.ascontiguousarray(m.elm.tag1[is_tri], dtype=np.int64),
+            np.ascontiguousarray(m.elm.tag1[is_tri], dtype=np.int32),
             noinsert=mmg_noinsert,
             hsiz=None if mmg_noinsert else 100.0,
             hmin=None if mmg_noinsert else 1.3,
@@ -1368,7 +1390,7 @@ def create_mesh(
     if label_img.dtype not in [np.uint8, np.uint16]:
         raise MeshingError("Image must be of type uint8 or uint16")
 
-    label_img = label_img.astype(np.uint16)
+    label_img = label_img.astype(np.uint16, copy=False)
 
     if apply_cream:
         label_img, affine = transformations.pad_vol(label_img, affine, 30)
@@ -1394,12 +1416,16 @@ def create_mesh(
     # Smoothing reduces the effect of outliers in the thickness map, which show up as
     # localized small thickness values at some of the tissue boundaries
     if smooth_size_field:
-        size_field = size_field ** (1 / 3)  # compress high values to preserve edges better
+        size_field **= 1 / 3  # compress high values to preserve edges better
         kernel = smooth_size_field + 1 - np.abs(np.arange(-smooth_size_field, smooth_size_field + 1, 1))
         kernel = kernel / np.sum(kernel)
+        # Left to allocate its output, scipy changes it to C order, which CGAL's bindings would copy back
+        smoothed = np.empty_like(size_field)
         for i in range(3):
-            size_field = scipy.ndimage.convolve1d(size_field, kernel, axis=i, mode="constant", cval=0.0, origin=0)
-        size_field = size_field**3
+            scipy.ndimage.convolve1d(size_field, kernel, axis=i, output=smoothed, mode="constant", cval=0.0, origin=0)
+            size_field, smoothed = smoothed, size_field
+        del smoothed
+        size_field **= 3
 
     # Limit the triangle size of the outer surface so that electrode meshing works
     if skin_facet_size is not None:
@@ -1409,6 +1435,7 @@ def create_mesh(
             # Only the boundary of label skin_tag-1000, to save tetrahedra
             is_skin = label_img == skin_tag - ElementTags.TH_SURFACE_START
             boundary = dilate_cube(boundary & is_skin) & is_skin
+            del is_skin
         else:
             boundary = dilate_cube(boundary)
         size_field[boundary] = skin_facet_size
@@ -1426,6 +1453,7 @@ def create_mesh(
         nifti.save(tmp_nii, os.path.join(debug_path, "label_img.nii.gz"))
         del tmp_nii
 
+    trim_heap()
     start = time.perf_counter()
     m = image2mesh(
         label_img,
@@ -1455,6 +1483,7 @@ def create_mesh(
 
     if remove_spikes:
         m = _remove_spikes(m, label_img, affine, label_GM=2, label_CSF=3)
+    del label_img
 
     if apply_cream:
         logger.info("Remove cream mask")
@@ -1471,6 +1500,7 @@ def create_mesh(
     if debug:
         write_msh(m, os.path.join(debug_path, "before_smooth.msh"))
 
+    trim_heap()
     m = _run_mmg(m, 1, mmg_noinsert)
 
     if smooth_steps > 0:

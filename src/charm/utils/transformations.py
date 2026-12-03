@@ -324,8 +324,9 @@ def crop_vol(vol, affine, mask, thickness_boundary=0):
     bound_box: 3x2 np.ndarray
         Bounding box used to crop the volume
     """
-    non_zero = np.nonzero(mask)
-    bound_box = np.array([(np.min(nz), np.max(nz)) for nz in non_zero], dtype=int)
+    # The indices of every voxel of the mask would take several times the memory of the volume
+    non_zero = [np.flatnonzero(mask.any(axis=axes)) for axes in ((1, 2), (0, 2), (0, 1))]
+    bound_box = np.array([(nz[0], nz[-1]) for nz in non_zero], dtype=int)
 
     margin = (thickness_boundary / get_vox_size(affine)).astype(int)
     bound_box[:, 0] = np.maximum(bound_box[:, 0] - margin, 0)

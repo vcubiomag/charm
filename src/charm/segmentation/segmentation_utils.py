@@ -13,12 +13,18 @@ def write_image(file_name, buffer, cropping, example):
     gems.KvlImage(uncropped).write(file_name, example.transform_matrix)
 
 
+def _log_intensities(intensities):
+    log_intensities = intensities.astype(float)
+    # The C++ code skips voxels whose log intensity is zero, so nudge intensities of one
+    log_intensities[log_intensities == 1] += 1e-5
+    return np.log(log_intensities, out=log_intensities)
+
+
 def log_transform(image_buffers, mask):
-    log_buffers = image_buffers.astype(float)
-    # The C++ code skips voxels whose log intensity is zero, so nudge intensities of one inside the mask
-    log_buffers[log_buffers == 1] += 1e-5
-    log_buffers[~mask, :] = 1
-    return np.log(log_buffers, out=log_buffers)
+    log_buffers = np.zeros(image_buffers.shape, order="F")
+    for contrast in range(image_buffers.shape[-1]):
+        log_buffers[..., contrast][mask] = _log_intensities(image_buffers[..., contrast][mask])
+    return log_buffers
 
 
 def read_cropped_images(image_file_names, transformed_template_file_name):
@@ -51,6 +57,7 @@ def mask_out_background(
     upsampled,
     mask_out_zero_intensities=True,
 ):
+    """Zeroes the background of image_buffers in place, and returns the mask of the rest"""
     mesh = atlas.get_mesh(atlas_file_name, transform)
 
     # Dilate a non-background mask by smoothing, then crop to the area covered by the mesh. Without the crop some
@@ -64,6 +71,7 @@ def mask_out_background(
     is_background = background_prior > background_threshold
     background_prior = background_prior.astype(np.float32)
     background_prior[is_background] = background_peak
+    del is_background
 
     # smoothing_sigma is the appropriate smoothing factor for a 1mm^3 scan,
     # which should be scaled according to the actual resolution of the scan
@@ -74,6 +82,7 @@ def mask_out_background(
 
     smoothing_sigmas = 1.0 / voxel_size * smoothing_sigma
     smoothed_background_prior = gems.KvlImage.smooth_image_buffer(background_prior, smoothing_sigmas)
+    del background_prior
 
     # Priors are 16-bit ints, so 65535 is a probability of one. With isotropic Gaussian smoothing of variance
     # sigma^2, a single "on" voxel at distance d gives 1/(sqrt(2*pi)*sigma)^3 * exp(-d^2/(2*sigma^2)). A threshold t
@@ -85,6 +94,7 @@ def mask_out_background(
     # value is already below 0.01.
     brain_mask_threshold = 65535.0 * (1.0 - masking_threshold)
     brain_mask = smoothed_background_prior < brain_mask_threshold
+    del smoothed_background_prior
 
     # A constant class rasterizes to nonzero exactly where the mesh covers the image
     alphas = mesh.alphas
@@ -92,13 +102,15 @@ def mask_out_background(
     brain_mask &= mesh.rasterize(image_size, 1).astype(bool)
     mesh.alphas = alphas
 
+    # One contrast at a time, because indexing all of them with the mask takes an index array for each of its axes
+    contrasts = [image_buffers[..., contrast] for contrast in range(image_buffers.shape[-1])]
     if mask_out_zero_intensities:
-        brain_mask &= (image_buffers > 0).all(axis=-1)
+        for buffer in contrasts:
+            brain_mask &= buffer > 0
+    for buffer in contrasts:
+        buffer[~brain_mask] = 0
 
-    masked_image_buffers = image_buffers.copy()
-    masked_image_buffers[~brain_mask] = 0
-
-    return masked_image_buffers, brain_mask
+    return brain_mask
 
 
 def _deformed_mesh(model, transform, k=None):
@@ -127,9 +139,11 @@ def write_bias_corrected_images_and_segmentation(
     labels = np.array(specification.free_surfer_labels, dtype=np.uint16)
     background = specification.names.index("Background")
 
+    voxels, data = _masked_voxels(model.image_buffers - model.bias_fields, model.mask)
     segmentation = _segment(
-        model.image_buffers - model.bias_fields,
-        model.mask,
+        data,
+        voxels,
+        model.mask.shape,
         mesh,
         model,
         labels,
@@ -166,7 +180,7 @@ def segment_upsampled(
     specification = model.model_specification
 
     image_buffers, transform, _, cropping = read_cropped_images(input_bias_corrected, transformed_template_file_name)
-    image_buffers, mask = mask_out_background(
+    mask = mask_out_background(
         image_buffers,
         input_bias_corrected,
         specification.atlas_file_name,
@@ -178,13 +192,16 @@ def segment_upsampled(
     )
 
     # The scans are already bias corrected
-    image_buffers = log_transform(image_buffers, mask)
+    voxels, data = _masked_voxels(image_buffers, mask)
+    del image_buffers
+    data = _log_intensities(data)
 
     labels = np.array(specification.free_surfer_labels, dtype=np.uint16)
     segmentation_tissues = tissue_settings["segmentation_tissues"]
     segmentation = _segment(
-        image_buffers,
-        mask,
+        data,
+        voxels,
+        mask.shape,
         _deformed_mesh(model, transform),
         model,
         labels,
@@ -192,7 +209,7 @@ def segment_upsampled(
         segmentation_tissues["CSF"],
         csf_factor,
     )
-    del image_buffers
+    del voxels, data
 
     # Segmentation labels are uint16, so a lookup table maps them in one pass
     label_to_tissue = np.zeros(int(np.max(labels)) + 1, dtype=segmentation.dtype)
@@ -242,9 +259,16 @@ def _transform_points(matrix, points):
     return points @ matrix[:3, :3].T + matrix[:3, 3]
 
 
+def _masked_voxels(buffers, mask):
+    # Voxels are walked in F order, the order of the rasterized volumes
+    voxels = np.flatnonzero(mask.ravel(order="F"))
+    return voxels, np.ascontiguousarray(buffers.reshape(-1, buffers.shape[-1], order="F")[voxels])
+
+
 def _segment(
-    bias_corrected,
-    mask,
+    data,
+    voxels,
+    shape,
     mesh,
     model,
     labels,
@@ -252,11 +276,7 @@ def _segment(
     csf_tissues,
     csf_factor,
 ):
-    # Voxels are walked in F order, the order of the rasterized volumes
-    voxels = np.flatnonzero(mask.ravel(order="F"))
-    channels = bias_corrected.shape[-1]
-    data = np.ascontiguousarray(bias_corrected.reshape(-1, channels, order="F")[voxels], dtype=np.float64)
-
+    channels = data.shape[-1]
     gmm = GMM(
         model.gaussians_per_class,
         channels,
@@ -277,7 +297,7 @@ def _segment(
 
     return gmm.segment(
         mesh,
-        gems.KvlVoxelSelection(mask.shape, voxels),
+        gems.KvlVoxelSelection(shape, voxels),
         data,
         fractions,
         structure_factors.tolist(),
