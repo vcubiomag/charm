@@ -20,7 +20,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Homebrew bottles on the runner set the minimum macOS of the wheels, see MACOSX_DEPLOYMENT_TARGET
         os: [ubuntu-24.04, macos-15, windows-2025]
     steps:
       - uses: actions/checkout@v7.0.1

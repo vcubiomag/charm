@@ -18,11 +18,10 @@ list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
 find_package(Python 3.11 REQUIRED COMPONENTS Interpreter Development.Module)
 find_package(nanobind CONFIG REQUIRED)
-# Shared, so that the thread cap set through charm.utils._thickness also holds for the CGAL modules
-find_package(TBB 2021 REQUIRED CONFIG)
 
 include(FetchContent)
 include(CharmModules)
+include(CharmTBB)
 
 add_subdirectory(src/charm/mesh)
 add_subdirectory(src/charm/segmentation)

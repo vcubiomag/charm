@@ -87,22 +87,20 @@ test-command = "pytest tests"
 
 [tool.cibuildwheel.macos]
 archs = ["arm64"]
-before-all = "brew install tbb boost gmp mpfr"
-# delocate refuses to bundle Homebrew libraries built for a newer macOS than this, so it has to match the runner
-environment = { MACOSX_DEPLOYMENT_TARGET = "15.0" }
+# What the cortech wheels need
+environment = { MACOSX_DEPLOYMENT_TARGET = "14.0" }
 
 [tool.cibuildwheel.linux]
 archs = ["x86_64"]
 # glibc 2.34 is what the cortech wheels need
 manylinux-x86_64-image = "manylinux_2_34"
-before-all = "bash tools/ci/linux_deps.sh"
 environment = { CHARM_DEPS_DIR = "/deps" }
 # The default CUDA build of PyTorch is several gigabytes
 test-environment = { UV_EXTRA_INDEX_URL = "https://download.pytorch.org/whl/cpu", UV_INDEX_STRATEGY = "unsafe-best-match" }
 
 [tool.cibuildwheel.windows]
 archs = ["AMD64"]
-before-all = "python tools/ci/windows_deps.py C:/charm/native"
+before-all = "python tools/ci/windows_crt.py build/crt"
 # ITK's build tree goes past the 260 character path limit of Windows under a deeper CHARM_DEPS_DIR
-environment = { CHARM_DEPS_DIR = "C:/charm/deps", CMAKE_PREFIX_PATH = "C:/charm/native/gmp;C:/charm/native/tbb;C:/charm/native/boost" }
-repair-wheel-command = 'uvx delvewheel==1.13.4 repair --add-path "C:/charm/native/crt;C:/charm/native/gmp/bin;C:/charm/native/tbb/redist/intel64/vc14" -w {dest_dir} {wheel}'
+environment = { CHARM_DEPS_DIR = "C:/charm/deps" }
+repair-wheel-command = 'delvewheel repair --add-path "build/crt;build/tbb_release" -w {dest_dir} {wheel}'

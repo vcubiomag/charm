@@ -9,7 +9,9 @@
 # Eigen, CGAL falls back to the deprecated CGAL::Diagonalize_traits, which upstream warns "can lead to precision
 # issues". This runs in refine_mesh_3's surface vertex projection, so it changes mesh geometry.
 #
-# CGAL picks up GMP/MPFR through __has_include, see CGAL/Installation/internal/enable_third_party_libraries.h.
+# CGAL_DISABLE_GMP makes Boost.Multiprecision the exact number type. CGAL otherwise picks up GMP and MPFR through
+# __has_include when they happen to be installed. Exact arithmetic only runs when the floating point filters of a
+# predicate fail, and the results are the same.
 FetchContent_Declare(
   cgal
   URL https://github.com/CGAL/cgal/releases/download/v6.2/CGAL-6.2-library.tar.xz
@@ -28,31 +30,25 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(cgal eigen)
 
-find_package(Boost 1.74 REQUIRED CONFIG)
-
-# On Windows the import library and the DLL are found separately, so that the DLL can be copied next to _cgal (see
-# charm_copy_runtime_dlls). The CGAL release ships both, built with MSVC, in CGAL-<version>-win64-auxiliary-libraries-gmp-mpfr.zip.
-function(charm_find_library name header lib dll)
-  find_path(${name}_INCLUDE_DIR NAMES ${header} REQUIRED)
-  find_library(${name}_LIBRARY NAMES ${lib} REQUIRED)
-  if(WIN32)
-    cmake_path(GET ${name}_LIBRARY PARENT_PATH library_dir)
-    find_file(${name}_DLL NAMES ${dll} HINTS "${library_dir}/../bin" "${library_dir}" NO_DEFAULT_PATH REQUIRED)
-    add_library(charm::${name} SHARED IMPORTED)
-    set_target_properties(charm::${name} PROPERTIES IMPORTED_IMPLIB ${${name}_LIBRARY} IMPORTED_LOCATION ${${name}_DLL})
-  else()
-    add_library(charm::${name} UNKNOWN IMPORTED)
-    set_target_properties(charm::${name} PROPERTIES IMPORTED_LOCATION ${${name}_LIBRARY})
-  endif()
-  target_include_directories(charm::${name} SYSTEM INTERFACE ${${name}_INCLUDE_DIR})
-endfunction()
-
-charm_find_library(GMP gmp.h gmp gmp-10.dll)
-charm_find_library(MPFR mpfr.h mpfr mpfr-6.dll)
+# CGAL only needs the headers of Boost. FetchContent would extract the whole archive, which takes 500 MB and has paths
+# that go past the 260 character limit of Windows.
+set(boost_version 1.92.0)
+set(boost_dir "${FETCHCONTENT_BASE_DIR}/boost-${boost_version}")
+if(NOT EXISTS "${boost_dir}/.complete")
+  set(boost_archive "${FETCHCONTENT_BASE_DIR}/boost-${boost_version}.tar.xz")
+  file(DOWNLOAD
+    https://github.com/boostorg/boost/releases/download/boost-${boost_version}/boost-${boost_version}-b2-nodocs.tar.xz
+    "${boost_archive}"
+    EXPECTED_HASH SHA256=ea7b982002cc9dfbe59b0b217b206f470dc75f3de0bb2973d844118934d82411
+  )
+  file(ARCHIVE_EXTRACT INPUT "${boost_archive}" DESTINATION "${FETCHCONTENT_BASE_DIR}"
+    PATTERNS "boost-${boost_version}/boost/*")
+  file(REMOVE "${boost_archive}")
+  file(TOUCH "${boost_dir}/.complete")
+endif()
 
 charm_add_module(_cgal module.cpp mesh_volumes.cpp segment_intersection.cpp)
-target_include_directories(_cgal SYSTEM PRIVATE "${cgal_SOURCE_DIR}/include" "${eigen_SOURCE_DIR}")
-target_compile_definitions(_cgal PRIVATE CGAL_CONCURRENT_MESH_3 CGAL_LINKED_WITH_TBB CGAL_EIGEN3_ENABLED)
+target_include_directories(_cgal SYSTEM PRIVATE "${cgal_SOURCE_DIR}/include" "${eigen_SOURCE_DIR}" "${boost_dir}")
+target_compile_definitions(_cgal PRIVATE CGAL_CONCURRENT_MESH_3 CGAL_LINKED_WITH_TBB CGAL_EIGEN3_ENABLED CGAL_DISABLE_GMP=1)
 # Mesh_3 allocates through tbb::scalable_allocator
-target_link_libraries(_cgal PRIVATE Boost::headers TBB::tbb TBB::tbbmalloc charm::GMP charm::MPFR)
-charm_copy_runtime_dlls(_cgal)
+charm_link_tbb(_cgal TBB::tbb TBB::tbbmalloc)
