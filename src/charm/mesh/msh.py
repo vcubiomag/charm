@@ -296,26 +296,8 @@ class Elements:
         """
         if tetrahedra_indexes is None:
             tetrahedra_indexes = self.tetrahedra
-        th = self[tetrahedra_indexes]
-        faces = th[:, [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]].reshape(-1, 3)
-
-        # A face is in at most two tetrahedra, which a stable sort of the faces puts next to each other
-        order, is_first = _sort_rows(np.sort(faces, axis=1))
-        first = np.flatnonzero(is_first)
-        count = np.diff(np.append(first, len(faces)))
-        if np.any(count > 2):
-            raise InvalidMeshError("Found a face with more than 2 adjacent tetrahedra!")
-        inv = np.empty(len(faces), dtype=np.int64)
-        inv[order] = np.cumsum(is_first) - 1
-        idx = order[first]
-
-        tets = order // 4
-        face_adjacency_list = np.full((len(first), 2), -1, dtype=np.int64)
-        face_adjacency_list[:, 0] = tets[first]
-        is_shared = count == 2
-        face_adjacency_list[is_shared, 1] = tets[first[is_shared] + 1]
-        face_adjacency_list[is_shared] = np.sort(face_adjacency_list[is_shared], axis=1)
-        return faces[idx], inv.reshape(-1, 4), face_adjacency_list
+        th_faces, _neighbors, faces, _sorted_faces, face_adjacency_list = _tetrahedra_faces(self[tetrahedra_indexes])
+        return faces, th_faces, face_adjacency_list
 
     def tet_faces_and_neighbors(self):
         """reconstructs the triangle faces of the tetrahedra for further use
@@ -337,16 +319,9 @@ class Elements:
         """
         assert np.all(self.get_tetrahedra())
 
-        faces, th_faces, adjacency_list = self.get_faces()
-        faces = np.sort(faces, axis=1) - 1
-
-        adj_th = -np.ones((self.nr, 4), dtype=int)
-        th_indexing = np.tile(np.arange(self.nr), (2, 1)).T
-        for i in range(4):
-            adj = adjacency_list[th_faces[:, i]]
-            adj_th[:, i] = adj[adj != th_indexing]
-
-        return faces, th_faces.astype(int), adj_th
+        th_faces, adj_th, _faces, faces, _tetrahedra = _tetrahedra_faces(self.node_number_list)
+        faces -= 1
+        return faces, th_faces, adj_th
 
     def connected_components(self, element_indexes=None):
         """Finds connected components
@@ -1591,19 +1566,12 @@ def node_to_elements(node_list, nr_nodes, nodes=None):
     return ptr, order // node_list.shape[1]
 
 
-def _sort_rows(rows):
-    """The stable lexicographic order of a (n, 3) array of positive integers, and
-    whether each row in that order differs from the one before. Rows that fit a
-    single integer sort much faster."""
-    base = int(rows.max()) + 1
-    if base**3 < 2**63:
-        keys = (rows[:, 0].astype(np.int64) * base + rows[:, 1]) * base + rows[:, 2]
-        order = np.argsort(keys, kind="stable")
-        keys = keys[order]
-        return order, np.concatenate(([True], keys[1:] != keys[:-1]))
-    order = np.lexsort(rows.T[::-1])
-    rows = rows[order]
-    return order, np.concatenate(([True], np.any(rows[1:] != rows[:-1], axis=1)))
+def _tetrahedra_faces(th):
+    """The faces of (n, 4) tetrahedra matched up, as _kernels.tetrahedra_faces returns them."""
+    try:
+        return _kernels.tetrahedra_faces(np.ascontiguousarray(th))
+    except ValueError as error:
+        raise InvalidMeshError("Found a face with more than 2 adjacent tetrahedra!") from error
 
 
 def _hash_rows(array, mult=1000003, dtype=np.uint64):

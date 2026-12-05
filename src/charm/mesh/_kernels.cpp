@@ -5,11 +5,16 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <new>
+#include <numeric>
+#include <stdexcept>
+#include <tuple>
 #include <vector>
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/tuple.h>
 
 namespace nb = nanobind;
 
@@ -37,6 +42,14 @@ nb::ndarray<nb::numpy, T> OwnedArray(T *data, std::vector<size_t> shape) {
     nb::capsule owner(data, [](void *d) noexcept { std::free(d); });
     return nb::ndarray<nb::numpy, T>(data, shape.size(), shape.data(), owner);
 }
+
+struct Free {
+    void operator()(void *data) const noexcept { std::free(data); }
+};
+
+// Memory from Allocate until an OwnedArray takes it over
+template <typename T>
+using Buffer = std::unique_ptr<T[], Free>;
 
 // The field at the voxels inside each tetrahedron, linearly interpolated from its nodes if the field is per node and
 // constant if it's per tetrahedron. Voxels in more than one tetrahedron take the value of the last.
@@ -193,6 +206,94 @@ nb::ndarray<nb::numpy, double> TetrahedraGamma(const nb::ndarray<const double, n
     return OwnedArray(gamma, {n});
 }
 
+// Matches up the faces of tetrahedra, numbering the distinct ones in the lexicographic order of their sorted nodes. The
+// faces of a tetrahedron are in the order (0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3). Returns the distinct face of each
+// face of each tetrahedron, the neighbor across it (-1 for none), and for each distinct face its nodes as its first
+// tetrahedron has them, its nodes sorted, and its tetrahedra (the second -1 for none).
+template <typename T>
+std::tuple<nb::ndarray<nb::numpy, std::int64_t>, nb::ndarray<nb::numpy, std::int64_t>, nb::ndarray<nb::numpy, T>,
+           nb::ndarray<nb::numpy, T>, nb::ndarray<nb::numpy, std::int64_t>>
+TetrahedraFaces(const nb::ndarray<const T, nb::shape<-1, 4>, nb::c_contig, nb::device::cpu> &tetrahedra) {
+    constexpr int kLocal[4][3] = {{0, 2, 1}, {0, 1, 3}, {0, 3, 2}, {1, 2, 3}};
+    const size_t count = tetrahedra.shape(0);
+    const size_t positions = 4 * count;
+    Buffer<std::int64_t> faceAt(Allocate<std::int64_t>(positions)), neighbors(Allocate<std::int64_t>(positions));
+    Buffer<std::int64_t> faceTetrahedra;
+    Buffer<T> faces, sortedFaces;
+    size_t distinct = 0;
+    {
+        nb::gil_scoped_release release;
+        const T *nodes = tetrahedra.data();
+        const auto sortedFace = [&](size_t p) {
+            const T *tetrahedron = nodes + p / 4 * 4;
+            const T a = tetrahedron[kLocal[p % 4][0]], b = tetrahedron[kLocal[p % 4][1]], c = tetrahedron[kLocal[p % 4][2]];
+            const T low = std::min({a, b, c}), high = std::max({a, b, c});
+            return std::array<T, 3>{low, T(std::int64_t(a) + b + c - low - high), high};
+        };
+
+        struct Entry {
+            std::array<T, 3> face;
+            size_t position;
+            bool operator<(const Entry &other) const {
+                return std::tie(face, position) < std::tie(other.face, other.position);
+            }
+        };
+        // A counting sort by the lowest node, then a sort of each bucket, puts the entries in the order a sort of all
+        // of them would, in a fraction of the time
+        const T highest = positions ? *std::max_element(nodes, nodes + positions) : T{0};
+        std::vector<size_t> start(size_t(highest) + 2, 0);
+        for (size_t p = 0; p < positions; p++) {
+            start[size_t(sortedFace(p)[0]) + 1]++;
+        }
+        std::partial_sum(start.begin(), start.end(), start.begin());
+        // Left uninitialized, as every entry is written
+        const std::unique_ptr<Entry[]> entries(new Entry[positions]);
+        std::vector<size_t> next(start.begin(), start.end() - 1);
+        for (size_t p = 0; p < positions; p++) {
+            const auto face = sortedFace(p);
+            entries[next[size_t(face[0])]++] = {face, p};
+        }
+        for (size_t lowest = 0; lowest + 1 < start.size(); lowest++) {
+            std::sort(entries.get() + start[lowest], entries.get() + start[lowest + 1]);
+        }
+
+        const auto startsFace = [&](size_t i) { return i == 0 || entries[i].face != entries[i - 1].face; };
+        for (size_t i = 0; i < positions; i++) {
+            distinct += startsFace(i);
+            if (i >= 2 && entries[i].face == entries[i - 2].face) {
+                throw std::invalid_argument("a face is in more than two tetrahedra");
+            }
+        }
+        faceTetrahedra.reset(Allocate<std::int64_t>(2 * distinct));
+        faces.reset(Allocate<T>(3 * distinct));
+        sortedFaces.reset(Allocate<T>(3 * distinct));
+
+        std::int64_t face = -1;
+        for (size_t i = 0; i < positions; i++) {
+            const size_t p = entries[i].position;
+            const auto tetrahedron = std::int64_t(p / 4);
+            if (startsFace(i)) {
+                face++;
+                const bool shared = i + 1 < positions && !startsFace(i + 1);
+                const std::int64_t other = shared ? std::int64_t(entries[i + 1].position / 4) : -1;
+                faceTetrahedra[2 * face] = tetrahedron;
+                faceTetrahedra[2 * face + 1] = other;
+                neighbors[p] = other;
+                for (int k = 0; k < 3; k++) {
+                    faces[3 * face + k] = nodes[p / 4 * 4 + size_t(kLocal[p % 4][k])];
+                    sortedFaces[3 * face + k] = entries[i].face[k];
+                }
+            } else {
+                neighbors[p] = std::int64_t(entries[i - 1].position / 4);
+            }
+            faceAt[p] = face;
+        }
+    }
+    return {OwnedArray(faceAt.release(), {count, 4}), OwnedArray(neighbors.release(), {count, 4}),
+            OwnedArray(faces.release(), {distinct, 3}), OwnedArray(sortedFaces.release(), {distinct, 3}),
+            OwnedArray(faceTetrahedra.release(), {distinct, 2})};
+}
+
 } // namespace
 
 NB_MODULE(_kernels, m) {
@@ -203,4 +304,11 @@ NB_MODULE(_kernels, m) {
     m.def("tetrahedra_gamma", &TetrahedraGamma, nb::arg("nodes"), nb::arg("tetrahedra"),
           "The root mean square edge length cubed over the volume of each tetrahedron given by its one-based nodes, "
           "nan if the volume is negative");
+    m.def("tetrahedra_faces", &TetrahedraFaces<std::int32_t>, nb::arg("tetrahedra"));
+    m.def("tetrahedra_faces", &TetrahedraFaces<std::int64_t>, nb::arg("tetrahedra"),
+          "The faces of tetrahedra matched up, the distinct ones numbered in the lexicographic order of their sorted "
+          "nodes, with the faces of a tetrahedron in the order (0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3). Returns the "
+          "distinct face of each face of each tetrahedron, the neighbor across it (-1 for none), and for each distinct "
+          "face its nodes as its first tetrahedron has them, its nodes sorted, and its tetrahedra (the second -1 for "
+          "none).");
 }
