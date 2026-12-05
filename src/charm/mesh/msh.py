@@ -755,16 +755,19 @@ class Msh:
         """Fixes the node ordering of the triangles in-place"""
         corresponding = self.find_corresponding_tetrahedra()
         triangles = self.elm.get_triangles(return_indices=True)
+        has_tetrahedron = corresponding != -1
+        self._point_triangles_away(triangles[has_tetrahedron], corresponding[has_tetrahedron] - 1)
 
-        triangles = triangles[corresponding != -1]
-        corresponding = corresponding[corresponding != -1]
-
-        normals = self.triangle_normals().value[triangles]
-        baricenters = self.elements_baricenters().value
-        pos_bar = baricenters[corresponding - 1] - baricenters[triangles]
-
-        dotp = np.einsum("ij, ij -> i", normals, pos_bar)
-        switch = triangles[dotp > 0]
+    def _point_triangles_away(self, triangles, tetrahedra):
+        """Orders the nodes of each triangle so that its normal points away from the center of its tetrahedron, in
+        place. Both are given as zero-based element indices."""
+        nodes = self.nodes.node_coord
+        corners = nodes[self.elm.node_number_list[triangles, :3] - 1]
+        normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        normals /= np.linalg.norm(normals, axis=1)[:, None]
+        centers = np.average(nodes[self.elm.node_number_list[tetrahedra] - 1], axis=1)
+        towards_tetrahedron = centers - np.average(corners, axis=1)
+        switch = triangles[np.einsum("ij, ij -> i", normals, towards_tetrahedron) > 0]
         self.elm.node_number_list[switch, :2] = self.elm.node_number_list[switch][:, [1, 0]]
 
     def compact_ordering(self, node_number):
@@ -1158,25 +1161,30 @@ class Msh:
         map_old_new[hierarchy] = np.arange(len(hierarchy)) + 1
         tag = map_old_new[tag]
 
-        idx_tri = idx_tet_faces[adj_diff]
-        tag_tri = np.tile(tag, (4, 1)).T
+        tetrahedra, local_faces = np.nonzero(adj_diff)
+        idx_tri = idx_tet_faces[tetrahedra, local_faces]
+        tag_tri = tag[tetrahedra]
         if add_outer_as is not None:
-            tag_tri[adj_labels == -1] = 1  # because map_old_new[-1] == 1
-        tag_tri = tag_tri[adj_diff]
+            tag_tri[adj_labels[tetrahedra, local_faces] == -1] = 1  # because map_old_new[-1] == 1
 
-        # The lowest tag of each face comes first when sorting on face * n_tags + tag
+        # The lowest tag of each face comes first when sorting on face * n_tags + tag, and its tetrahedron is the one
+        # the triangle faces away from
         n_tags = len(hierarchy) + 2
-        keys = np.sort(idx_tri.astype(np.int64) * n_tags + tag_tri)
+        keys = idx_tri.astype(np.int64) * n_tags + tag_tri
+        order = np.argsort(keys)
+        keys = keys[order]
         idx_tri = keys // n_tags
         is_first = np.hstack((True, idx_tri[1:] != idx_tri[:-1]))
         idx_tri = idx_tri[is_first]
+        tetrahedra = tetrahedra[order[is_first]]
 
         tag_tri = hierarchy[keys[is_first] % n_tags - 1]
         if add_outer_as is not None:
             tag_tri[tag_tri == -1] = add_outer_as
 
         self.elm.add_triangles(faces[idx_tri, :] + 1, ElementTags.TH_SURFACE_START + tag_tri)
-        self.fix_tr_node_ordering()
+        # The triangles come before the tetrahedra
+        self._point_triangles_away(np.arange(len(idx_tri)), tetrahedra + len(idx_tri))
 
     def compute_normalized_gamma(
         self,
