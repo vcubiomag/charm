@@ -346,12 +346,10 @@ class Elements:
             elm_number = _getitem_one_indexed(self.elm_number, element_indexes)
 
         # Relabel the nodes to be contiguous, so they index a graph of only the used nodes
-        _, fixed_elm = np.unique(elm, return_inverse=True)
-        fixed_elm = fixed_elm.reshape(-1, 4)
-        if -1 in elm:
-            fixed_elm -= 1
-            fixed_elm[elm == -1] = -1
-        elm = fixed_elm
+        is_node = elm != -1
+        is_used = np.zeros(elm.max() + 1, dtype=bool)
+        is_used[elm[is_node]] = True
+        elm = np.where(is_node, np.cumsum(is_used)[elm] - 1, -1)
         # All nodes of an element are in the same component, so linking each to the first is enough
         n_nodes = np.max(elm) + 1
         tr = elm_type == ElementTypes.TRIANGLE
@@ -716,7 +714,9 @@ class Msh:
             normals = np.sum(nd[triangle_nodes], axis=1)
             normals /= np.linalg.norm(normals, axis=1)[:, None]
 
-        nodes = np.unique(triangle_nodes)
+        is_node = np.zeros(self.nodes.nr, dtype=bool)
+        is_node[triangle_nodes] = True
+        nodes = np.flatnonzero(is_node)
         nd[nodes] = nd[nodes] / np.linalg.norm(nd[nodes], axis=1)[:, None]
 
         return nd
@@ -746,7 +746,7 @@ class Msh:
 
     def fix_th_node_ordering(self):
         """Fixes the node ordering of tetrahedra in-place"""
-        th = self.nodes[self.elm.node_number_list[self.elm.get_tetrahedra(), :]]
+        th = self.nodes.node_coord[self.elm.node_number_list[self.elm.get_tetrahedra()] - 1]
         switch = self.elm.get_tetrahedra()
         switch[switch] = _compute_signed_tetrahedra_volume(th) < 0
         self.elm.node_number_list[switch, :2] = self.elm.node_number_list[switch][:, [1, 0]]
@@ -995,7 +995,9 @@ class Msh:
 
         f_orig_id = self.elm.elm_number[self.elm.get_tags(label_skin)]
         faces = self.elm[f_orig_id, :3]
-        verts = np.unique(faces)
+        is_vertex = np.zeros(self.nodes.nr + 1, dtype=bool)
+        is_vertex[faces] = True
+        verts = np.flatnonzero(is_vertex)
         m = Msh(Nodes(self.nodes.node_coord), Elements(faces))
 
         is_subset = len(verts) < m.nodes.nr

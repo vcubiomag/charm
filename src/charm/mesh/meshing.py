@@ -1253,10 +1253,13 @@ def _relabel_microtets(m, el_max=0.0001):
     m : charm.mesh.msh.Msh
         Mesh structure.
     """
-    M = m.nodes.node_coord[m.elm.node_number_list - 1]
     # the tets with all edges short have all nodes within el_max along each axis
-    near = np.flatnonzero((np.ptp(M, axis=1) < el_max).all(axis=1))
-    M = M[near]
+    tets = m.elm.node_number_list - 1
+    near = np.ones(len(tets), dtype=bool)
+    for axis in range(3):
+        near &= np.ptp(m.nodes.node_coord[:, axis][tets], axis=1) < el_max
+    near = np.flatnonzero(near)
+    M = m.nodes.node_coord[tets[near]]
     E = M[:, [0, 0, 0, 1, 1, 2]] - M[:, [1, 2, 3, 2, 3, 3]]
     idx = near[np.max(np.linalg.norm(E, axis=2), axis=1) < el_max]
 
