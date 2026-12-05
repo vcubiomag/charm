@@ -1,7 +1,9 @@
 import itertools
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 
 import nibabel as nib
 import numpy as np
@@ -234,6 +236,27 @@ def image2mesh(
     if np.linalg.det(rot) < 0:
         mesh.elm.node_number_list = mesh.elm.node_number_list[:, [1, 0, 2, 3]]
     return mesh
+
+
+def _convolve_separable(field, kernel):
+    """The 3D field convolved with the kernel along each axis, as scipy.ndimage.convolve1d does with zero padding."""
+    # Left to allocate its output, scipy changes it to C order, which CGAL's bindings would copy back
+    output = np.empty_like(field)
+
+    def convolve(axis, index):
+        scipy.ndimage.convolve1d(field[index], kernel, axis=axis, output=output[index], mode="constant", cval=0.0)
+
+    # scipy releases the GIL, and the lines along an axis are independent, so slabs across another axis run in parallel
+    with ThreadPoolExecutor() as executor:
+        for axis in range(3):
+            across = 2 if axis != 2 else 1
+            slabs = [
+                tuple(slice(start, start + 8) if a == across else slice(None) for a in range(3))
+                for start in range(0, field.shape[across], 8)
+            ]
+            list(executor.map(partial(convolve, axis), slabs))
+            field, output = output, field
+    return field
 
 
 def _sizing_field_from_thickness(label, thickness, elem_sizes):
@@ -1466,13 +1489,7 @@ def create_mesh(
     if smooth_size_field:
         size_field **= 1 / 3  # compress high values to preserve edges better
         kernel = smooth_size_field + 1 - np.abs(np.arange(-smooth_size_field, smooth_size_field + 1, 1))
-        kernel = kernel / np.sum(kernel)
-        # Left to allocate its output, scipy changes it to C order, which CGAL's bindings would copy back
-        smoothed = np.empty_like(size_field)
-        for i in range(3):
-            scipy.ndimage.convolve1d(size_field, kernel, axis=i, output=smoothed, mode="constant", cval=0.0, origin=0)
-            size_field, smoothed = smoothed, size_field
-        del smoothed
+        size_field = _convolve_separable(size_field, kernel / np.sum(kernel))
         size_field **= 3
 
     # Limit the triangle size of the outer surface so that electrode meshing works
