@@ -95,6 +95,17 @@ class TestSegmentTriangleIntersect:
 
         assert len(intersect) == 0
 
+    def test_segment_triangle_intersect_keeps_face_numbers(self):
+        vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1]], dtype=np.float32)
+        # A degenerate face, then three faces on one edge, the last two of which the segment crosses
+        faces = np.array([[0, 0, 1], [0, 1, 2], [1, 0, 3], [0, 1, 5], [3, 4, 5]], dtype=np.int32)
+        intersect, int_points = brain_surface.segment_triangle_intersect(
+            vertices, faces, np.array([[0.2, 0.2, -1]], np.float32), np.array([[0.2, 0.2, 2]], np.float32)
+        )
+        order = np.argsort(intersect[:, 1])
+        assert intersect[order, 1].tolist() == [1, 3, 4]
+        assert np.allclose(int_points[order], [[0.2, 0.2, 0], [0.2, 0.2, 0.2], [0.2, 0.2, 1]])
+
 
 class TestCreateSurfaceMask:
     @pytest.mark.parametrize("axis", ["z", "y", "x"])
