@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <new>
+#include <stdexcept>
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -19,10 +20,15 @@ nb::ndarray<nb::numpy, float> Sanlm(const nb::ndarray<const float, nb::ndim<3>, 
         throw std::bad_alloc();
     }
     std::copy(image.data(), image.data() + image.size(), denoised);
+    int failed;
     {
         nb::gil_scoped_release release;
         const int dims[3] = {int(shape[0]), int(shape[1]), int(shape[2])};
-        anlm(denoised, v, f, useRician, dims);
+        failed = anlm(denoised, v, f, useRician, dims);
+    }
+    if (failed) {
+        std::free(denoised);
+        throw std::runtime_error("sanlm ran out of memory or couldn't start its threads");
     }
     nb::capsule owner(denoised, [](void *d) noexcept { std::free(d); });
     return nb::ndarray<nb::numpy, float>(denoised, 3, shape, owner, nullptr, nb::dtype<float>(), nb::device::cpu::value, 0, 'F');

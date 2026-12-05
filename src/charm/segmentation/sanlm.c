@@ -64,10 +64,10 @@ typedef struct{
     int fin;
     int radioB;
     int radioS;   
+    int rician;
+    double max;
+    int failed;
 } myargument;
-
-int rician;
-double max;
 
 /*Returns the modified Bessel function I0(x) for any real x.*/
 double bessi0(double x)
@@ -122,13 +122,11 @@ double Epsi(double snr)
 }
 
 /* Function which compute the weighted average for one block */
-void Average_block(float *ima,int x,int y,int z,int neighborhoodsize,float *average,double weight,int sx,int sy,int sz)
+void Average_block(float *ima,int x,int y,int z,int neighborhoodsize,float *average,double weight,int sx,int sy,int sz,int rician)
 {
   int x_pos,y_pos,z_pos;
   int is_outside; 
   int a,b,c,ns,sxy,index;
-
-  extern int rician;
 
   ns = 2*neighborhoodsize+1;
   sxy = sx*sy;
@@ -392,11 +390,13 @@ void* ThreadFunc( void* pArguments )
   unsigned char *Label;
   int rows,cols,slices,ini,fin,v,f,i,j,k,l,rc,ii,jj,kk,ni,nj,nk,Ndims;
     
-  extern int rician;
-  extern double max;
+  int rician;
+  double max;
     
   myargument arg;
   arg=*(myargument *) pArguments;
+  rician = arg.rician;
+  max = arg.max;
 
   rows = arg.rows;    
   cols = arg.cols;
@@ -421,10 +421,16 @@ void* ThreadFunc( void* pArguments )
   Ndims = (2*f+1)*(2*f+1)*(2*f+1);
 
   average = (float*)malloc(Ndims*sizeof(float));
+  if (!average)
+  {
+    ((myargument *) pArguments)->failed = 1;
+    return 0;
+  }
 
   wmax = 0.0;
 
-  for (k = ini; k<fin; k+= 2)
+  /* Blocks are centered on every other voxel of the whole image, whichever slices this thread got */
+  for (k = ini + ini % 2; k<fin; k+= 2)
   for (j = 0;  j<rows; j+= 2)
   for (i = 0;  i<cols; i+= 2)
   { 
@@ -520,7 +526,7 @@ void* ThreadFunc( void* pArguments )
                                         
                             if (w>0)
                             {
-                               Average_block(ima,ni,nj,nk,f,average,w,cols,rows,slices);                                                                            
+                               Average_block(ima,ni,nj,nk,f,average,w,cols,rows,slices,rician);                                                                            
                                totalweight = totalweight + w;
                             }
                         }
@@ -531,49 +537,65 @@ void* ThreadFunc( void* pArguments )
         }
                 
         if (wmax == 0.0) wmax = 1.0;                        
-        Average_block(ima,i,j,k,f,average,wmax,cols,rows,slices);                   
+        Average_block(ima,i,j,k,f,average,wmax,cols,rows,slices,rician);                   
         totalweight = totalweight + wmax;                                        
         Value_block(Estimate,Label,i,j,k,f,average,totalweight,cols,rows,slices);               
     }
     else 
     {           
       wmax = 1.0;  
-      Average_block(ima,i,j,k,f,average,wmax,cols,rows,slices); 
+      Average_block(ima,i,j,k,f,average,wmax,cols,rows,slices,rician); 
       totalweight = totalweight + wmax;
       Value_block(Estimate,Label,i,j,k,f,average,totalweight,cols,rows,slices);
     }
   }
-
-#if defined(_WIN32)
-  _endthreadex(0);    
-#else
-  pthread_exit(0);    
-#endif
 
   free(average);
   return 0;
 }
 
 
-void anlm(float* ima, int v, int f, int use_rician, const int* dims)
+/* Runs ThreadFunc on each of count arguments in a thread of its own, and waits for all of them. Returns non-zero if a
+   thread couldn't be started or failed, after waiting for those that were started. */
+static int RunThreads(myargument* args, int count)
+{
+  int i, started, failed = 0;
+#if defined(_WIN32)
+  HANDLE *threads = (HANDLE*) malloc(count*sizeof(HANDLE));
+  if (!threads) return 1;
+  for (started=0; started<count; started++)
+  {
+    threads[started] = (HANDLE)_beginthreadex(NULL, 0, &ThreadFunc, &args[started], 0, NULL);
+    if (threads[started] == 0) { failed = 1; break; }
+  }
+  for (i=0; i<started; i++) { WaitForSingleObject(threads[i], INFINITE); CloseHandle(threads[i]); }
+#else
+  pthread_t *threads = (pthread_t*) malloc(count*sizeof(pthread_t));
+  if (!threads) return 1;
+  for (started=0; started<count; started++)
+  {
+    if (pthread_create(&threads[started], NULL, ThreadFunc, &args[started])) { failed = 1; break; }
+  }
+  for (i=0; i<started; i++) pthread_join(threads[i], NULL);
+#endif
+  free(threads);
+  for (i=0; i<started; i++) failed |= args[i].failed;
+  return failed;
+}
+
+int anlm(float* ima, int v, int f, int use_rician, const int* dims)
 {
   float *means, *variances, *Estimate, *bias;
   unsigned char *Label;
-  int ndim = 3;
   double SNR,mean,var,estimate,d;
-  int vol,slice,label,Ndims,i,j,k,ii,jj,kk,ni,nj,nk,indice,Nthreads,ini,fin,r;
+  int vol,slice,label,i,j,k,ii,jj,kk,ni,nj,nk,indice,Nthreads,Nchunks,chunk,r;
 
-  extern int rician;
+  int rician = use_rician != 0;
+  double max;
 
   myargument *ThreadArgs;  
 
-#if defined(_WIN32)
-  HANDLE *ThreadList; /* Handles to the worker threads*/
-#else
-  pthread_t * ThreadList;
-#endif
 
-  Ndims = (int)floor(pow((2.0*f+1.0),ndim));
   slice = dims[0]*dims[1];
   vol = dims[0]*dims[1]*dims[2];
 
@@ -583,11 +605,10 @@ void anlm(float* ima, int v, int f, int use_rician, const int* dims)
   Estimate = (float*)malloc(vol*sizeof(float));
   Label = (unsigned char*)malloc(vol*sizeof(unsigned char));
 
-  /* set global parameter */
-  if (use_rician)
-    rician = 1;
-
+  bias = NULL;
   if (rician) bias = (float*)malloc(vol*sizeof(float));
+  ThreadArgs = NULL;
+  if (!means || !variances || !Estimate || !Label || (rician && !bias)) goto fail;
 
   for (i = 0; i < vol; i++)
   {
@@ -655,7 +676,7 @@ void anlm(float* ima, int v, int f, int use_rician, const int* dims)
                         ni = i+ii;
                         nj = j+jj;                
                         nk = k+kk;                
-                        if (ni>= 0 && nj>= 0 && nk>0 && ni<dims[0] && nj<dims[1] && nk<dims[2])
+                        if (ni>= 0 && nj>= 0 && nk>= 0 && ni<dims[0] && nj<dims[1] && nk<dims[2])
                             {
                             d = (double)ima[nk*(slice)+(nj*dims[0])+ni]-(double)means[k*(slice)+(j*dims[0])+i];
                             var += d*d;
@@ -670,83 +691,38 @@ void anlm(float* ima, int v, int f, int use_rician, const int* dims)
     }
   }
 
-  Nthreads = dims[2]<8?dims[2]:8;
-  if(Nthreads<1) Nthreads=1;
+  /* Each block writes f slices on either side of its center, so threads working on neighboring slices would write the
+     same slices. The slices are split into twice as many chunks as threads, each at least 2f+1 slices thick, and the even
+     and the odd chunks run one after the other: chunks that run at the same time are a whole chunk apart. */
+  Nthreads = dims[2]/(2*(2*f+1));
+  if (Nthreads>8) Nthreads=8;
+  if (Nthreads<1) Nthreads=1;
+  Nchunks = 2*Nthreads;
 
-/*  if(Nthreads>1) printf("Using %d processors\n",Nthreads);fflush(stdout); */
-
-
-#if defined(_WIN32)
-
-  /* Reserve room for handles of threads in ThreadList*/
-  ThreadList = (HANDLE*) malloc(Nthreads*sizeof( HANDLE ));
-  ThreadArgs = (myargument*) malloc( Nthreads*sizeof(myargument));
-
-  for (i=0; i<Nthreads; i++)
- {         
-	/* Make Thread Structure   */
-    ini = (i*dims[2])/Nthreads;
-    fin = ((i+1)*dims[2])/Nthreads;            
-    ThreadArgs[i].cols = dims[0];
-    ThreadArgs[i].rows = dims[1];
-    ThreadArgs[i].slices = dims[2];
-    ThreadArgs[i].in_image = ima;   
-    ThreadArgs[i].var_image = variances;
-    ThreadArgs[i].means_image = means;  
-    ThreadArgs[i].estimate = Estimate;
-    ThreadArgs[i].bias = bias;    
-    ThreadArgs[i].label = Label;    
-    ThreadArgs[i].ini = ini;
-    ThreadArgs[i].fin = fin;
-    ThreadArgs[i].radioB = v;
-    ThreadArgs[i].radioS = f;  
-    	
-    ThreadList[i] = (HANDLE)_beginthreadex( (void *)NULL, 0, &ThreadFunc, &ThreadArgs[i] , 0, (unsigned *)NULL );
-        
- }
-    
-  for (i=0; i<Nthreads; i++) { WaitForSingleObject(ThreadList[i], INFINITE); }
-  for (i=0; i<Nthreads; i++) { CloseHandle( ThreadList[i] ); }
-    
-#else
-
-  /* Reserve room for handles of threads in ThreadList*/
-  ThreadList = (pthread_t *) calloc(Nthreads,sizeof(pthread_t));
-  ThreadArgs = (myargument*) calloc( Nthreads,sizeof(myargument));
-
-  for (i=0; i<Nthreads; i++)
-  {         
-	/* Make Thread Structure   */
-    ini = (i*dims[2])/Nthreads;
-    fin = ((i+1)*dims[2])/Nthreads;  
-    ThreadArgs[i].cols = dims[0];
-    ThreadArgs[i].rows = dims[1];
-    ThreadArgs[i].slices = dims[2];
-    ThreadArgs[i].in_image = ima;   
-    ThreadArgs[i].var_image = variances;
-    ThreadArgs[i].means_image = means;  
-    ThreadArgs[i].estimate = Estimate;
-    ThreadArgs[i].bias = bias;    
-    ThreadArgs[i].label = Label;    
-    ThreadArgs[i].ini = ini;
-    ThreadArgs[i].fin = fin;
-    ThreadArgs[i].radioB = v;
-    ThreadArgs[i].radioS = f;  
-  }
-
-  for (i=0; i<Nthreads; i++)
+  ThreadArgs = (myargument*) calloc(Nchunks,sizeof(myargument));
+  if (!ThreadArgs) goto fail;
+  for (i=0; i<Nchunks; i++)
   {
-    if(pthread_create(&ThreadList[i], NULL, ThreadFunc,&ThreadArgs[i]))
-    {
-       printf("Threads cannot be created\n");
-       exit(1);
-    }        
+    /* Even chunks first, then odd ones */
+    chunk = (i<Nthreads) ? 2*i : 2*(i-Nthreads)+1;
+    ThreadArgs[i].cols = dims[0];
+    ThreadArgs[i].rows = dims[1];
+    ThreadArgs[i].slices = dims[2];
+    ThreadArgs[i].in_image = ima;
+    ThreadArgs[i].var_image = variances;
+    ThreadArgs[i].means_image = means;
+    ThreadArgs[i].estimate = Estimate;
+    ThreadArgs[i].bias = bias;
+    ThreadArgs[i].label = Label;
+    ThreadArgs[i].ini = (chunk*dims[2])/Nchunks;
+    ThreadArgs[i].fin = ((chunk+1)*dims[2])/Nchunks;
+    ThreadArgs[i].radioB = v;
+    ThreadArgs[i].radioS = f;
+    ThreadArgs[i].rician = rician;
+    ThreadArgs[i].max = max;
   }
-  
-  for (i=0; i<Nthreads; i++)
-    pthread_join(ThreadList[i],NULL);
 
-#endif
+  if (RunThreads(ThreadArgs, Nthreads) || RunThreads(ThreadArgs+Nthreads, Nthreads)) goto fail;
     
   if (rician)
   {
@@ -786,15 +762,21 @@ void anlm(float* ima, int v, int f, int use_rician, const int* dims)
     }
   }
 
-  free(ThreadList);
   free(ThreadArgs);
   free(means);
   free(variances);
   free(Estimate);
   free(Label);
-  if (rician) free(bias);
+  free(bias);
+  return 0;
 
-  return;
-
+fail:
+  free(ThreadArgs);
+  free(means);
+  free(variances);
+  free(Estimate);
+  free(Label);
+  free(bias);
+  return 1;
 }
 
