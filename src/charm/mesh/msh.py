@@ -1532,10 +1532,13 @@ class ElementData:
         return image
 
 
-def element_grid_coordinates(mesh, shape, affine):
-    """The coordinates (3, n_elements) of the baricenters of the elements in a grid of the
-    given shape, for interpolating with scipy.ndimage.map_coordinates."""
-    bar = mesh.elements_baricenters().value.T
+def element_grid_coordinates(mesh, shape, affine, tetrahedra=None):
+    """The coordinates (3, n) of the baricenters of the elements in a grid of the given shape, for interpolating with
+    scipy.ndimage.map_coordinates. Only of the tetrahedra with the given zero-based element indices, if any."""
+    if tetrahedra is None:
+        bar = mesh.elements_baricenters().value.T
+    else:
+        bar = np.average(mesh.nodes.node_coord[mesh.elm.node_number_list[tetrahedra] - 1], axis=1).T
     iM = np.linalg.inv(affine)
     coords = iM[:3, :3].dot(bar) + iM[:3, 3, None]
     # Points within half a voxel outside the grid take the edge voxel

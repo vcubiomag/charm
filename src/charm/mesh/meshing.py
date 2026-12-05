@@ -277,6 +277,55 @@ def _sizing_field_from_thickness(label, thickness, elem_sizes):
     return field
 
 
+class _NeighborLabels:
+    """The labels of tetrahedra, the label of the neighbor across each of their faces (-1 where there is none), the
+    number of those that differ, and given the faces of the tetrahedra, which faces lie between different labels. All
+    of them stay up to date through relabel. Despiking looks at the neighbors of every tetrahedron after each
+    relabeling, which changes the labels of only a few."""
+
+    def __init__(self, tag, adj_tets, tet_faces=None):
+        self.tag = tag
+        self.adj_tets = adj_tets
+        self.tet_faces = tet_faces
+        self.adj_labels = np.append(tag, -1)[adj_tets]
+        adj_diff = self.adj_labels != tag[:, None]
+        self.n_differ = _count_per_row(adj_diff)
+        self.is_surface = None
+        if tet_faces is not None:
+            # A face is between different labels as seen from either of its tetrahedra
+            self.is_surface = np.zeros(tet_faces.max() + 1, dtype=bool)
+            self.is_surface[tet_faces[adj_diff]] = True
+
+    def relabel(self, tets, labels):
+        """Gives the tetrahedra the labels, in place."""
+        self.tag[tets] = labels
+        neighbors = self.adj_tets[tets]
+        has_neighbor = neighbors != -1
+        pair_tets = np.broadcast_to(np.asarray(tets)[:, None], neighbors.shape)[has_neighbor]
+        neighbors = neighbors[has_neighbor]
+        # Two tetrahedra share at most one face, so each appears once among the neighbors of the other
+        pair_faces = np.argmax(self.adj_tets[neighbors] == pair_tets[:, None], axis=1)
+        self.adj_labels[neighbors, pair_faces] = self.tag[pair_tets]
+        changed = np.concatenate((tets, neighbors))
+        adj_diff = self.differ(changed)
+        self.n_differ[changed] = _count_per_row(adj_diff)
+        if self.is_surface is not None:
+            self.is_surface[self.tet_faces[changed]] = adj_diff
+
+    def differ(self, tets):
+        """Whether the neighbor across each face of each of the tetrahedra has another label."""
+        return self.adj_labels[tets] != self.tag[tets, None]
+
+
+def _count_per_row(mask):
+    """The number of True values in each row of a boolean array with a few columns."""
+    # NumPy reduces along short rows much more slowly than it adds whole columns
+    counts = mask[:, 0].astype(np.int8)
+    for column in mask.T[1:]:
+        counts += column
+    return counts
+
+
 def _row_modes(rows):
     """The most frequent value of each row, the lowest of them for a tie, and how often it occurs."""
     rows = np.sort(rows, axis=1)
@@ -286,19 +335,31 @@ def _row_modes(rows):
     return rows[index, first], counts[index, first]
 
 
-def _get_surfaces(faces, tet_faces, adj_tets, tag, nr_nodes):
+def _face_node_diff(faces, idx_surface_tri, nodes, nr_nodes):
+    """The face_node_diff of _get_surfaces at the nodes, which depends only on the surface triangles around them."""
+    is_node = np.zeros(nr_nodes, dtype=bool)
+    is_node[nodes] = True
+    surface = faces[idx_surface_tri]
+    triangle, corner = np.nonzero(is_node[surface])
+    node = surface[triangle, corner].astype(np.int64)
+    others = surface[triangle[:, None], (corner[:, None] + [1, 2]) % 3]
+    nfaces = np.bincount(node, minlength=nr_nodes)
+    # np.unique hashes integers, which is many times slower than sorting this many distinct ones
+    pairs = np.sort(node[:, None] * nr_nodes + others, axis=None)
+    distinct = pairs[np.concatenate(([True], pairs[1:] != pairs[:-1]))] if len(pairs) else pairs
+    nneighb = np.bincount(distinct // nr_nodes, minlength=nr_nodes)
+    return (nfaces - nneighb)[nodes]
+
+
+def _get_surfaces(faces, labels, nr_nodes):
     """Reconstructs the surfaces between tets of different labels
 
     Parameters
     ----------
     faces:
         n_facesx3 ndarray of triangle nodes
-    tet_faces:
-        n_tetsx4 ndarray of tet faces (indices into the faces array)
-    adj_tets:
-        n_tetx4 ndarray of tet neighbors (-1 in case of "air")
-    tag:
-        n_tetx1 ndarray of tet labels
+    labels:
+        _NeighborLabels of the tets
     nr_nodes:
         total number of nodes
 
@@ -315,12 +376,7 @@ def _get_surfaces(faces, tet_faces, adj_tets, tag, nr_nodes):
         connectivity matrix of surface nodes (boolean csr sparse matrix,
         nr_nodes x nr_nodes)
     """
-    adj_labels = tag[adj_tets]
-    adj_labels[adj_tets == -1] = -1
-    adj_diff = adj_labels - tag.reshape((len(tag), 1)) != 0
-    adj_diff[tag == -1] = False  # no triangles for "air" tetrahedra
-
-    idx_surface_tri = np.unique(tet_faces[adj_diff])
+    idx_surface_tri = np.flatnonzero(labels.is_surface)
     conn_nodes = node_adjacency(faces[idx_surface_tri], nr_nodes)
     nneighb = conn_nodes.getnnz(axis=1)
     nfaces = np.bincount(faces[idx_surface_tri].reshape(-1), minlength=nr_nodes)
@@ -330,20 +386,16 @@ def _get_surfaces(faces, tet_faces, adj_tets, tag, nr_nodes):
     return idx_surface_tri, face_node_diff, nneighb, conn_nodes
 
 
-def _get_elm_and_new_tag(tag, adj_tets, nr_diff, return_diffmat=False):
+def _get_elm_and_new_tag(labels, nr_diff):
     """Get all tets with nr_diff (2, 3 or 4) neighboring tets of different
     labels, and the new label from those neighbors
 
     Parameters
     ----------
-    tag:
-        n_tetx1 ndarray of tet labels
-    adj_tets:
-        n_tetx4 ndarray of tet neighbors (-1 in case of "air")
+    labels:
+        _NeighborLabels of the tets
     nr_diff:
         required number of neighbors with different labels (2, 3 or 4)
-    return_diffmat (optional; Default: False):
-        whether to return a boolean matrix indicating neighbors with different labels
 
     Returns
     -------
@@ -351,8 +403,8 @@ def _get_elm_and_new_tag(tag, adj_tets, nr_diff, return_diffmat=False):
         ndarray of selected tets
     new_tag:
         new tag based on the neighbor labels
-    adj_diff (optional):
-        n_tetx4 boolean ndarray indicating neighbor tets with different labels
+    adj_diff:
+        boolean ndarray indicating which neighbors of each selected tet have a different label
 
     Notes
     -------
@@ -363,42 +415,33 @@ def _get_elm_and_new_tag(tag, adj_tets, nr_diff, return_diffmat=False):
     * nr_diff == 2: only tets are returned where the two neighbors
                     have the same label
     """
-    adj_labels = tag[adj_tets]
-    adj_labels[adj_tets == -1] = -1
-    adj_diff = adj_labels - tag.reshape((len(tag), 1)) != 0
-
-    idx_elm = np.where(np.sum(adj_diff, axis=1) == nr_diff)[0]
-    adj_labels = adj_labels[idx_elm]
-    adj_labels = adj_labels[adj_diff[idx_elm]].reshape((-1, nr_diff))
+    idx_elm = np.flatnonzero(labels.n_differ == nr_diff)
+    adj_diff = labels.differ(idx_elm)
+    adj_labels = labels.adj_labels[idx_elm][adj_diff].reshape((-1, nr_diff))
 
     if nr_diff == 4:
         new_tag = _row_modes(adj_labels)[0]
-    elif nr_diff == 3:
+        return idx_elm, new_tag, adj_diff
+    if nr_diff == 3:
         new_tag, n_occ = _row_modes(adj_labels)
         idx_relabel = n_occ > 1
-        idx_elm = idx_elm[idx_relabel]
-        new_tag = new_tag[idx_relabel]
     elif nr_diff == 2:
         idx_relabel = np.diff(adj_labels).flatten() == 0
-        idx_elm = idx_elm[idx_relabel]
-        new_tag = adj_labels[idx_relabel, 0]
+        new_tag = adj_labels[:, 0]
     else:
         raise ValueError("nr_diff has to be 2,3 or 4")
-
-    if return_diffmat:
-        return idx_elm, new_tag, adj_diff
-    return idx_elm, new_tag
+    return idx_elm[idx_relabel], new_tag[idx_relabel], adj_diff[idx_relabel]
 
 
 def _get_test_nodes(
     faces,
     tet_faces,
     adj_tets,
+    labels,
     idx_surface_tri,
     face_node_diff,
     nneighb,
     node_coord,
-    tag,
     node_number_list,
     fast_track=False,
 ):
@@ -412,6 +455,8 @@ def _get_test_nodes(
         n_tetsx4 ndarray of tet faces (indices into the faces array)
     adj_tets:
         n_tetx4 ndarray of tet neighbors (-1 in case of "air")
+    labels:
+        _NeighborLabels of the tets
     idx_surface_tri:
         ndarray of surface triangles (indices into the faces array)
     face_node_diff:
@@ -421,8 +466,6 @@ def _get_test_nodes(
         nr_nodesx1 ndarray indicating number of neigbhor surface nodes
     node_coord:
         n_nodesx3 ndarray of node positions
-    tag:
-        n_tetx1 ndarray of tet labels
     node_number_list:
             n_tetx4 ndarray of node indices
     fast_track: bool (standard: False)
@@ -446,18 +489,16 @@ def _get_test_nodes(
     idx_test_nodes = np.zeros(len(nneighb), dtype=bool)
 
     if not fast_track:
-        idx_elm, _, adj_diff = _get_elm_and_new_tag(tag, adj_tets, 3, return_diffmat=True)
+        idx_elm, _, adj_diff = _get_elm_and_new_tag(labels, 3)
         # The node shared by the three tet faces facing the different neighbor tets
-        faces_elm = tet_faces[idx_elm]
-        faces_elm = faces_elm[adj_diff[idx_elm]].reshape((-1, 3))
+        faces_elm = tet_faces[idx_elm][adj_diff].reshape((-1, 3))
         idx_node = _row_modes(faces[faces_elm].reshape((-1, 9)))[0]
         if len(idx_node) > 0:
             idx_test_nodes[idx_node] = True
 
-        idx_elm = _get_elm_and_new_tag(tag, adj_tets, 2)[0]
+        idx_elm, _, adj_diff = _get_elm_and_new_tag(labels, 2)
         # The 2 nodes shared by the two tet faces facing the different neighbor tets
-        faces_elm = tet_faces[idx_elm]
-        faces_elm = faces_elm[adj_diff[idx_elm]].reshape((-1, 2))
+        faces_elm = tet_faces[idx_elm][adj_diff].reshape((-1, 2))
         idx_node = np.sort(faces[faces_elm].reshape((-1, 6)))
         idx_node = idx_node[:, :5][np.diff(idx_node) == 0]
         if len(idx_node) > 0:
@@ -471,20 +512,19 @@ def _get_test_nodes(
         idx_test_nodes *= np.abs(m_surf.gaussian_curvature()) > 0.1
 
     # Add nodes in tets of three different regions, not counting air tets
-    n_tags = np.max(tag) + 1
+    tag = labels.tag
     not_air = tag != -1
-    node_tags = np.unique((node_number_list[not_air].astype(np.int64) - 1) * n_tags + tag[not_air, None])
-    n_node_tags = np.bincount(node_tags // n_tags, minlength=len(nneighb))
-    idx_test_nodes += n_node_tags == 3
+    tags = np.unique(tag[not_air])
+    has_label = np.zeros((len(nneighb), len(tags)), dtype=bool)
+    has_label[node_number_list[not_air] - 1, np.searchsorted(tags, tag[not_air])[:, None]] = True
+    idx_test_nodes += _count_per_row(has_label) == 3
 
     # A spike node needs at least 6 neighbor nodes
     idx_test_nodes *= nneighb > 5
     # Exclude more complex surface geometries (e.g. T-junctions)
     idx_test_nodes *= face_node_diff == 0
     # Exclude nodes on outer faces
-    idx = tet_faces[adj_tets == -1]
-    idx = np.unique(faces[idx])
-    idx_test_nodes[idx] = False
+    idx_test_nodes[faces[tet_faces[adj_tets == -1]]] = False
 
     return idx_test_nodes
 
@@ -546,9 +586,14 @@ def _get_spikes_from_conn_matrix(conn_nodes, idx_test_nodes):
     n_components = np.bincount(rows[first_of_component], minlength=len(idx_test_nodes))
     is_spike = is_ring & (n_components > 1)
 
+    # The connectivity of the neighbors of each of the other test nodes, from the edges between them
+    first_neighbor = neighbors_of_test.indptr
+    first_edge = np.searchsorted(source, first_neighbor)
     for k in np.flatnonzero(~is_ring):
-        idx = C.indices[C.indptr[idx_test_nodes[k]] : C.indptr[idx_test_nodes[k] + 1]]
-        is_spike[k] = _neighbors_are_disconnected(C[idx][:, idx].toarray())
+        connectivity = np.zeros((first_neighbor[k + 1] - first_neighbor[k],) * 2, dtype=bool)
+        edges = slice(first_edge[k], first_edge[k + 1])
+        connectivity[source[edges] - first_neighbor[k], target[edges] - first_neighbor[k]] = True
+        is_spike[k] = _neighbors_are_disconnected(connectivity)
 
     return idx_test_nodes[is_spike]
 
@@ -936,28 +981,31 @@ def update_tag_from_label_img(m, adj_tets, vol, affine, label_GM=None, label_CSF
       a few GM spikes)
     * updates tag1 and tag2 of m.elm
     """
-    best_tag = _likeliest_tags(vol, element_grid_coordinates(m, vol.shape, affine), np.unique(m.elm.tag1))
-
-    def get_nr_diff_tag(tag, adj_tets):
-        adj_labels = tag[adj_tets]
-        adj_labels[adj_tets == -1] = -1
-        adj_diff = adj_labels - m.elm.tag1.reshape((len(tag), 1)) != 0
-        return np.sum(adj_diff, axis=1)
+    tags = np.unique(m.elm.tag1)
+    # Only tets with more than one neighbor of another label get relabeled, so their likeliest labels are looked up as
+    # they become such candidates
+    best_tag = np.zeros_like(m.elm.tag1)
+    looked_up = np.zeros(m.elm.nr, dtype=bool)
 
     m.elm.tag2 = np.copy(m.elm.tag1)
+    labels = _NeighborLabels(m.elm.tag1, adj_tets)
     for _ in range(20):
-        nr_diff_pre = get_nr_diff_tag(m.elm.tag1, adj_tets)
-        idx_relabel = (nr_diff_pre > 1) * (best_tag != m.elm.tag1)
+        nr_diff_pre = labels.n_differ.copy()
+        candidates = nr_diff_pre > 1
+        new = np.flatnonzero(candidates & ~looked_up)
+        if len(new):
+            best_tag[new] = _likeliest_tags(vol, element_grid_coordinates(m, vol.shape, affine, new), tags)
+            looked_up[new] = True
+        idx_relabel = candidates & (best_tag != m.elm.tag1)
         if label_GM is not None:
             idx_relabel[(m.elm.get_tags(label_CSF)) & (best_tag == label_GM)] = False
-        m.elm.tag1[idx_relabel] = best_tag[idx_relabel]
+        relabel = np.flatnonzero(idx_relabel)
+        labels.relabel(relabel, best_tag[relabel])
 
         # Undo the relabeling of tets that got more "spiky"
-        nr_diff_post = get_nr_diff_tag(m.elm.tag1, adj_tets)
-        diff_pre_post = nr_diff_pre - nr_diff_post
-        idx_undo = idx_relabel * (diff_pre_post < 0)
-        m.elm.tag1[idx_undo] = m.elm.tag2[idx_undo]
-        if np.sum(idx_relabel) == np.sum(idx_undo):
+        undo = relabel[labels.n_differ[relabel] > nr_diff_pre[relabel]]
+        labels.relabel(undo, m.elm.tag2[undo])
+        if len(relabel) == len(undo):
             break
 
     # Tets relabeled to 0 get their original label back
@@ -1003,45 +1051,43 @@ def update_tag_from_tet_neighbors(m, faces, tet_faces, adj_tets, nr_iter=12):
     * updates tag1 and tag2 of m.elm
     """
     tag = np.copy(m.elm.tag1)
+    labels = _NeighborLabels(tag, adj_tets, tet_faces)
     tag_buffer = np.copy(m.elm.tag1)
     relabeling_allowed = np.ones_like(m.elm.tag1, dtype=bool)
-    just_relabelled = np.zeros_like(m.elm.tag1, dtype=bool)
     for i in range(nr_iter):
-        just_relabelled[:] = False
-
+        # Only the tets relabeled in an iteration can differ from the tags of the one before
+        just_relabelled = []
         for k in (4, 3):
-            idx_elm, new_tag = _get_elm_and_new_tag(tag, adj_tets, k)
-            tag[idx_elm] = new_tag
-            just_relabelled[idx_elm] = True
+            idx_elm, new_tag, _ = _get_elm_and_new_tag(labels, k)
+            labels.relabel(idx_elm, new_tag)
+            just_relabelled.append(idx_elm)
+        just_relabelled = np.unique(np.concatenate(just_relabelled))
 
-        idx_elm, new_tag, adj_diff = _get_elm_and_new_tag(tag, adj_tets, 2, return_diffmat=True)
+        idx_elm, new_tag, adj_diff = _get_elm_and_new_tag(labels, 2)
         # Exclude tets at the outer surface and those blocked from relabeling
         idx = new_tag > -1
-        idx *= np.isin(idx_elm, np.where(relabeling_allowed)[0])
+        idx &= relabeling_allowed[idx_elm]
         idx_elm = idx_elm[idx]
         new_tag = new_tag[idx]
         # The 2 nodes shared by the two tet faces facing the different neighbor tets
-        faces_elm = tet_faces[idx_elm]
-        faces_elm = faces_elm[adj_diff[idx_elm]].reshape((-1, 2))
+        faces_elm = tet_faces[idx_elm][adj_diff[idx]].reshape((-1, 2))
         facenodes_elm = np.sort(faces[faces_elm].reshape((-1, 6)))
         facenodes_elm = facenodes_elm[:, :5][np.diff(facenodes_elm) == 0].reshape((-1, 2))
         # The two different neighbors have the same label, so face_node_diff > 0 reveals
         # a surface defect rather than a T-junction
-        _idx_surface_tri, face_node_diff = _get_surfaces(faces, tet_faces, adj_tets, tag, m.nodes.nr)[:2]
-        idx = np.max(face_node_diff[facenodes_elm], axis=1) > 0
-        idx_elm = idx_elm[idx]
-        new_tag = new_tag[idx]
-        tag[idx_elm] = new_tag
+        idx_surface_tri = np.flatnonzero(labels.is_surface)
+        idx = np.max(_face_node_diff(faces, idx_surface_tri, facenodes_elm, m.nodes.nr), axis=1) > 0
+        labels.relabel(idx_elm[idx], new_tag[idx])
+        touched = np.union1d(just_relabelled, idx_elm[idx])
 
         if i > 2:
             # Stop flip-flopping between the original and a second label
-            idx = (tag == m.elm.tag1) * (tag != tag_buffer)
-            relabeling_allowed[idx] = False
+            back = touched[(tag[touched] == m.elm.tag1[touched]) & (tag[touched] != tag_buffer[touched])]
+            relabeling_allowed[back] = False
             # Keep the relabeling of tets with two different neighbors from giving them 3 or 4 again
-            idx = (tag == tag_buffer) * just_relabelled
-            relabeling_allowed[idx] = False
-        logger.info(f"     It. {i}: relabeled {np.sum(tag_buffer != tag)} tets")
-        tag_buffer[:] = tag
+            relabeling_allowed[just_relabelled[tag[just_relabelled] == tag_buffer[just_relabelled]]] = False
+        logger.info(f"     It. {i}: relabeled {np.count_nonzero(tag[touched] != tag_buffer[touched])} tets")
+        tag_buffer[touched] = tag[touched]
 
     logger.info(f"   Relabeled {np.sum(m.elm.tag1 != tag)} tets")
     m.elm.tag1 = tag
@@ -1083,19 +1129,18 @@ def update_tag_from_surface(m, faces, tet_faces, adj_tets, do_splits=False, fast
     * for do_splits=True: variables faces, tet_faces, adj_tets will
       be outdated after the call, as the function adds new tetrahedra
     """
-    idx_surface_tri, face_node_diff, nneighb, conn_nodes = _get_surfaces(
-        faces, tet_faces, adj_tets, m.elm.tag1, m.nodes.nr
-    )
+    labels = _NeighborLabels(m.elm.tag1, adj_tets, tet_faces)
+    idx_surface_tri, face_node_diff, nneighb, conn_nodes = _get_surfaces(faces, labels, m.nodes.nr)
 
     idx_test_nodes = _get_test_nodes(
         faces,
         tet_faces,
         adj_tets,
+        labels,
         idx_surface_tri,
         face_node_diff,
         nneighb,
         m.nodes[:],
-        m.elm.tag1,
         m.elm.node_number_list,
         fast_track=fast_track,
     )
