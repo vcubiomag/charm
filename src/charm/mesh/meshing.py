@@ -10,7 +10,7 @@ import scipy.sparse
 import scipy.sparse.csgraph
 
 from charm.logging import logger
-from charm.mesh import cgal
+from charm.mesh import _kernels, cgal
 from charm.mesh._mmg3d import remesh
 from charm.mesh.element_tags import ElementTags
 from charm.mesh.io import write_msh
@@ -25,7 +25,7 @@ from charm.mesh.msh import (
 from charm.utils import nifti, transformations
 from charm.utils._thickness import calc_thickness
 from charm.utils.memory import trim_heap
-from charm.utils.morphology import dilate_cross, dilate_cube
+from charm.utils.morphology import dilate_cube
 from charm.utils.timing import format_time
 from charm.utils.transformations import get_vox_size
 
@@ -48,28 +48,8 @@ class _IndexedField:
 
 def _index_field(field):
     """`field` as an _IndexedField, or as it is if it has too many different values for that"""
-    values = np.unique(field[::8, ::8, ::8])
-    codes = np.arange(len(values))
-    indices = np.empty(field.shape, dtype=np.uint16, order="F")
-    for start in range(0, field.shape[2], 16):
-        slab = field[:, :, start : start + 16]
-        position = np.minimum(np.searchsorted(values, slab), len(values) - 1)
-        is_new = values[position] != slab
-        if is_new.any():
-            new = np.unique(slab[is_new])
-            if len(values) + len(new) > np.iinfo(np.uint16).max + 1:
-                return field
-            codes = np.concatenate([codes, np.arange(len(values), len(values) + len(new))])
-            values = np.concatenate([values, new])
-            order = np.argsort(values)
-            values, codes = values[order], codes[order]
-            position = np.searchsorted(values, slab)
-        indices[:, :, start : start + 16] = codes[position]
-    table = np.empty(len(values), dtype=np.float32)
-    table[codes] = values
-    if len(values) <= np.iinfo(np.uint8).max + 1:
-        indices = indices.astype(np.uint8, order="F")
-    return _IndexedField(table, indices)
+    indexed = _kernels.index_field(field)
+    return field if indexed is None else _IndexedField(*indexed)
 
 
 def _mesh_image(
@@ -1590,31 +1570,7 @@ def create_mesh(
 
 
 def apply_cream_layer(label_img, size_field, distance_field, cream_thickness):
-    # Each layer only depends on the one before it, so only those voxels need looking at. A voxel on the
-    # image boundary is its own neighbor outside of the image, as in grey_dilation's reflective boundary.
-    shape = np.array(label_img.shape)
-    layer = np.nonzero(dilate_cross(label_img > 0) & (label_img == 0))
-    for _ in range(cream_thickness):
-        coords = np.array(layer)
-        if coords.shape[1] == 0:
-            break
-        neighbors = np.repeat(coords[:, None], 6, axis=1)
-        for axis in range(3):
-            neighbors[axis, 2 * axis] = np.maximum(coords[axis] - 1, 0)
-            neighbors[axis, 2 * axis + 1] = np.minimum(coords[axis] + 1, shape[axis] - 1)
-        neighbor_labels = label_img[tuple(neighbors)]
-        is_assigned = neighbor_labels > 0
-
-        for field in (size_field, distance_field):
-            values = np.where(is_assigned, field[tuple(neighbors)], -1)
-            field[layer] = values.max(axis=0)
-        label_img[layer] = ElementTags.CREAM
-
-        # The next layer is what's still background around this one
-        is_next = ~is_assigned
-        candidates = neighbors[:, is_next]
-        candidates = candidates[:, label_img[tuple(candidates)] == 0]
-        layer = np.unravel_index(
-            np.unique(np.ravel_multi_index(tuple(candidates), label_img.shape)),
-            label_img.shape,
-        )
+    """Surrounds the labeled voxels with cream_thickness layers of ElementTags.CREAM, in place. Each layer is the
+    unlabeled 6-neighbors of the one before, and takes in each field the largest value among its 6-neighbors in the
+    layer before. The label image is uint16 and the fields float32."""
+    _kernels.cream_layers(label_img, size_field, distance_field, cream_thickness, ElementTags.CREAM)

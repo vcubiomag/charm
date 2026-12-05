@@ -10,6 +10,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <tuple>
+#include <unordered_set>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -37,10 +38,11 @@ T *Allocate(size_t count) {
     return data;
 }
 
+// An array of memory from Allocate, which it frees. C contiguous without strides, given in elements.
 template <typename T>
-nb::ndarray<nb::numpy, T> OwnedArray(T *data, std::vector<size_t> shape) {
+nb::ndarray<nb::numpy, T> OwnedArray(T *data, std::vector<size_t> shape, const std::int64_t *strides = nullptr) {
     nb::capsule owner(data, [](void *d) noexcept { std::free(d); });
-    return nb::ndarray<nb::numpy, T>(data, shape.size(), shape.data(), owner);
+    return nb::ndarray<nb::numpy, T>(data, shape.size(), shape.data(), owner, strides);
 }
 
 struct Free {
@@ -294,6 +296,159 @@ TetrahedraFaces(const nb::ndarray<const T, nb::shape<-1, 4>, nb::c_contig, nb::d
             OwnedArray(faceTetrahedra.release(), {distinct, 2})};
 }
 
+template <typename T>
+using Volume = nb::ndarray<T, nb::ndim<3>, nb::device::cpu>;
+
+// The index of the value of each voxel among the distinct values, in ascending order
+template <typename Code>
+Buffer<Code> Encode(const std::vector<float> &values, const float *field, size_t count) {
+    Buffer<Code> indices(Allocate<Code>(count));
+    for (size_t i = 0; i < count; i++) {
+        // Neighboring voxels mostly have the same value, whose index is known already
+        indices[i] = i > 0 && field[i] == field[i - 1]
+                         ? indices[i - 1]
+                         : Code(std::lower_bound(values.begin(), values.end(), field[i]) - values.begin());
+    }
+    return indices;
+}
+
+// The distinct values of a contiguous float32 field in ascending order, and the index of the value of each voxel among
+// them, in the memory layout of the field. The indices are uint8 for at most 256 values and uint16 for at most 65536.
+// None for more values.
+nb::object IndexField(const nb::ndarray<const float, nb::ndim<3>, nb::device::cpu> &field) {
+    const size_t count = field.size();
+    const Index nx = Index(field.shape(0)), ny = Index(field.shape(1)), nz = Index(field.shape(2));
+    const bool fortran = field.stride(0) == 1 && field.stride(1) == nx && field.stride(2) == nx * ny;
+    const bool c = field.stride(2) == 1 && field.stride(1) == nz && field.stride(0) == ny * nz;
+    if (!fortran && !c) {
+        throw nb::value_error("the field needs to be contiguous");
+    }
+    constexpr size_t kMostValues = 65536;
+    const float *data = field.data();
+    std::vector<float> values;
+    Buffer<std::uint8_t> indices8;
+    Buffer<std::uint16_t> indices16;
+    {
+        nb::gil_scoped_release release;
+        std::unordered_set<float> found;
+        for (size_t i = 0; i < count && found.size() <= kMostValues; i++) {
+            // Neighboring voxels mostly have the same value
+            if (i == 0 || data[i] != data[i - 1]) {
+                found.insert(data[i]);
+            }
+        }
+        if (found.size() <= kMostValues) {
+            values.assign(found.begin(), found.end());
+            std::sort(values.begin(), values.end());
+            if (values.size() <= 256) {
+                indices8 = Encode<std::uint8_t>(values, data, count);
+            } else {
+                indices16 = Encode<std::uint16_t>(values, data, count);
+            }
+        }
+    }
+    if (values.empty() && count > 0) {
+        return nb::none();
+    }
+    Buffer<float> table(Allocate<float>(values.size()));
+    std::copy(values.begin(), values.end(), table.get());
+    const std::vector<size_t> shape{field.shape(0), field.shape(1), field.shape(2)};
+    const std::int64_t strides[3] = {field.stride(0), field.stride(1), field.stride(2)};
+    nb::object indices = indices8 ? nb::cast(OwnedArray(indices8.release(), shape, strides))
+                                  : nb::cast(OwnedArray(indices16.release(), shape, strides));
+    return nb::make_tuple(OwnedArray(table.release(), {values.size()}), indices);
+}
+
+// Surrounds the labeled voxels with layers of `cream`, in place. Each layer is the unlabeled 6-neighbors of the one
+// before, and takes in each field the largest value among its 6-neighbors in the layer before, the first among the
+// labeled voxels.
+void CreamLayers(Volume<std::uint16_t> labels, Volume<float> size, Volume<float> distance, int thickness,
+                 std::uint16_t cream) {
+    using Voxel = std::array<Index, 3>;
+    Voxel shape, labelStride, sizeStride, distanceStride;
+    for (int a = 0; a < 3; a++) {
+        shape[a] = labels.shape(a);
+        labelStride[a] = labels.stride(a);
+        sizeStride[a] = size.stride(a);
+        distanceStride[a] = distance.stride(a);
+        if (size.shape(a) != labels.shape(a) || distance.shape(a) != labels.shape(a)) {
+            throw nb::value_error("the labels and the fields need the same shape");
+        }
+    }
+    const auto at = [](auto *data, const Voxel &stride, const Voxel &v) -> auto & {
+        return data[v[0] * stride[0] + v[1] * stride[1] + v[2] * stride[2]];
+    };
+    std::uint16_t *labelData = labels.data();
+    float *sizes = size.data();
+    float *distances = distance.data();
+    const auto label = [&](const Voxel &v) -> std::uint16_t & { return at(labelData, labelStride, v); };
+    nb::gil_scoped_release release;
+
+    const auto forEachNeighbor = [&](const Voxel &v, auto &&visit) {
+        for (int a = 0; a < 3; a++) {
+            for (const Index step : {Index{-1}, Index{1}}) {
+                Voxel u = v;
+                u[a] += step;
+                if (u[a] >= 0 && u[a] < shape[a]) {
+                    visit(u);
+                }
+            }
+        }
+    };
+    std::vector<bool> queued(size_t(shape[0] * shape[1] * shape[2]));
+    const auto index = [&](const Voxel &v) { return size_t(v[0] + shape[0] * (v[1] + shape[1] * v[2])); };
+
+    // Visited in the memory order of the labels, with the axis of the smallest stride innermost
+    std::array<int, 3> axes{0, 1, 2};
+    std::sort(axes.begin(), axes.end(),
+              [&](int a, int b) { return std::abs(labelStride[a]) > std::abs(labelStride[b]); });
+    std::vector<Voxel> layer, next;
+    Voxel v;
+    for (v[axes[0]] = 0; v[axes[0]] < shape[axes[0]]; v[axes[0]]++) {
+        for (v[axes[1]] = 0; v[axes[1]] < shape[axes[1]]; v[axes[1]]++) {
+            for (v[axes[2]] = 0; v[axes[2]] < shape[axes[2]]; v[axes[2]]++) {
+                if (label(v) != 0) {
+                    continue;
+                }
+                bool touchesLabels = false;
+                forEachNeighbor(v, [&](const Voxel &u) { touchesLabels |= label(u) > 0; });
+                if (touchesLabels) {
+                    queued[index(v)] = true;
+                    layer.push_back(v);
+                }
+            }
+        }
+    }
+
+    for (int k = 0; k < thickness && !layer.empty(); k++) {
+        // The other voxels of the layer are still unlabeled, so each depends only on the layers before
+        for (const Voxel &voxel : layer) {
+            float largestSize = -1, largestDistance = -1;
+            forEachNeighbor(voxel, [&](const Voxel &u) {
+                if (label(u) > 0) {
+                    largestSize = std::max(largestSize, at(sizes, sizeStride, u));
+                    largestDistance = std::max(largestDistance, at(distances, distanceStride, u));
+                }
+            });
+            at(sizes, sizeStride, voxel) = largestSize;
+            at(distances, distanceStride, voxel) = largestDistance;
+        }
+        for (const Voxel &v : layer) {
+            label(v) = cream;
+        }
+        next.clear();
+        for (const Voxel &v : layer) {
+            forEachNeighbor(v, [&](const Voxel &u) {
+                if (label(u) == 0 && !queued[index(u)]) {
+                    queued[index(u)] = true;
+                    next.push_back(u);
+                }
+            });
+        }
+        std::swap(layer, next);
+    }
+}
+
 } // namespace
 
 NB_MODULE(_kernels, m) {
@@ -311,4 +466,13 @@ NB_MODULE(_kernels, m) {
           "distinct face of each face of each tetrahedron, the neighbor across it (-1 for none), and for each distinct "
           "face its nodes as its first tetrahedron has them, its nodes sorted, and its tetrahedra (the second -1 for "
           "none).");
+    m.def("index_field", &IndexField, nb::arg("field"),
+          "The distinct values of a contiguous float32 field in ascending order, and the index of the value of each "
+          "voxel among them in the memory layout of the field, as uint8 for at most 256 values and uint16 for at most "
+          "65536. None for more values.");
+    m.def("cream_layers", &CreamLayers, nb::arg("labels").noconvert(), nb::arg("size").noconvert(),
+          nb::arg("distance").noconvert(), nb::arg("thickness"), nb::arg("cream"),
+          "Surrounds the labeled voxels with layers of the cream label, in place. Each layer is the unlabeled "
+          "6-neighbors of the one before, and takes in each field the largest value among its 6-neighbors in the layer "
+          "before.");
 }
