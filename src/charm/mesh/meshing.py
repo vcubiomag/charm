@@ -1,6 +1,5 @@
 import itertools
 import os
-import tempfile
 import time
 from dataclasses import dataclass
 
@@ -14,7 +13,7 @@ from charm.logging import logger
 from charm.mesh import cgal
 from charm.mesh._mmg3d import remesh
 from charm.mesh.element_tags import ElementTags
-from charm.mesh.io import read_medit, write_msh
+from charm.mesh.io import write_msh
 from charm.mesh.msh import (
     Elements,
     Msh,
@@ -84,35 +83,36 @@ def _mesh_image(
     do_perturb,
     do_exude,
     do_lloyd,
+    relative_error_bound,
+    with_triangles,
 ):
-    with tempfile.TemporaryDirectory() as tmpdir:
-        fn_mesh = os.path.join(tmpdir, "mesh.mesh")
-        mesher = cgal.mesh_image_sizing_field if isinstance(cell_size, np.ndarray) else cgal.mesh_image
-        table = {}
-        if isinstance(facet_distance, _IndexedField):
-            table["facet_distance_table"] = facet_distance.values
-            facet_distance = facet_distance.indices
-        ret = mesher(
-            np.asfortranarray(image),
-            voxel_dims,
-            fn_mesh,
-            facet_angle,
-            facet_size,
-            facet_distance,
-            cell_radius_edge_ratio,
-            cell_size,
-            do_perturb,
-            do_exude,
-            do_lloyd,
-            **table,
-        )
-        if ret != 0:
-            raise MeshingError("There was an error while meshing the image")
+    mesher = cgal.mesh_image_sizing_field if isinstance(cell_size, np.ndarray) else cgal.mesh_image
+    table = {}
+    if isinstance(facet_distance, _IndexedField):
+        table["facet_distance_table"] = facet_distance.values
+        facet_distance = facet_distance.indices
+    nodes, tetrahedra, tetrahedra_tags, triangles, triangle_tags = mesher(
+        np.asfortranarray(image),
+        voxel_dims,
+        facet_angle,
+        facet_size,
+        facet_distance,
+        cell_radius_edge_ratio,
+        cell_size,
+        do_perturb,
+        do_exude,
+        do_lloyd,
+        relative_error_bound=relative_error_bound,
+        with_triangles=with_triangles,
+        **table,
+    )
+    if len(tetrahedra) == 0:
+        raise MeshingError("There was an error while meshing the image")
 
-        mesh = read_medit(fn_mesh)
-    # In concurrent meshing there might be some spurious nodes
-    used_nodes = np.unique(mesh.elm[:])[1:]
-    return mesh.crop_mesh(nodes=used_nodes)
+    elements = Elements(triangles=triangles if len(triangles) else None, tetrahedra=tetrahedra)
+    elements.tag1 = np.concatenate((triangle_tags, tetrahedra_tags))
+    elements.tag2 = elements.tag1.copy()
+    return Msh(Nodes(nodes), elements)
 
 
 def _decompose_affine(affine):
@@ -141,6 +141,8 @@ def image2mesh(
     do_perturb=False,
     do_exude=False,
     do_lloyd=False,
+    relative_error_bound=1e-10,
+    with_triangles=True,
 ):
     """Creates a tetrahedral mesh from a labeled 3D image with CGAL
 
@@ -183,11 +185,18 @@ def image2mesh(
         Apply exudation in CGAL after meshing (default = False).
     do_lloyd: bool
         Apply Lloyd optimization in CGAL after meshing (default = False).
+    relative_error_bound: float
+        How close to a label boundary a surface vertex has to be, relative to the
+        diagonal of the image. Every halving takes one more label evaluation per
+        surface point. Default: 1e-10
+    with_triangles: bool
+        Whether to add the triangles between different labels, each once with the
+        lower of the two labels, or the only one on the outside (default = True).
 
     Returns
     ----------
     msh: charm.mesh.msh.Msh
-        Mesh structure
+        Mesh structure, with the labels of the image as tags
 
     References
     -----------
@@ -236,6 +245,8 @@ def image2mesh(
         do_perturb,
         do_exude,
         do_lloyd,
+        relative_error_bound,
+        with_triangles,
     )
     mesh.nodes.node_coord = rot.dot(mesh.nodes.node_coord.T).T
     mesh.nodes.node_coord += affine[:3, 3]
@@ -1164,24 +1175,15 @@ def _remove_spikes(m, label_img, affine, label_GM=2, label_CSF=3):
     return m.crop_mesh(elements=np.flatnonzero(m.elm.tag1 != -1) + 1)
 
 
-def _fix_labels(m, label_img):
-    """Assign the right labels to the mesh as CGAL modifies them"""
-    indices_seg, label_counts = np.unique(label_img, return_counts=True)
-    indices_seg = indices_seg[1:]
-    label_counts = label_counts[1:]
-    indices_cgal = np.unique(m.elm.tag1)
-    n_dropped = len(indices_seg) - len(indices_cgal)
-    if n_dropped:
-        idx_keep = np.argsort(label_counts)[::-1]
-        idx_keep = idx_keep[:-n_dropped]
-        indices_seg = np.sort(indices_seg[idx_keep])
-        logger.warning(f"{n_dropped} small region(s) dropped during meshing. Check label numbers in mesh!")
-    new_tags = np.copy(m.elm.tag1)
-    for i, t in enumerate(indices_seg):
-        new_tags[m.elm.get_tags(i + 1)] = t
-    m.elm.tag1 = new_tags
-    m.elm.tag2 = new_tags.copy()
-    return m
+def _warn_dropped_labels(m, label_img):
+    """Warn about labels of the image without tetrahedra, as CGAL drops regions it never reaches"""
+    counts = np.zeros(int(label_img.max()) + 1, dtype=np.int64)
+    # In slabs, as bincount takes a copy of its input as intp
+    for start in range(0, label_img.shape[2], 16):
+        counts += np.bincount(label_img[:, :, start : start + 16].ravel(order="K"), minlength=len(counts))
+    dropped = np.setdiff1d(np.flatnonzero(counts[1:]) + 1, m.elm.tag1)
+    if len(dropped):
+        logger.warning(f"Label(s) {dropped.tolist()} dropped during meshing")
 
 
 def _relabel_microtets(m, el_max=0.0001):
@@ -1487,6 +1489,8 @@ def create_mesh(
         do_perturb=optimize,
         do_exude=optimize,
         do_lloyd=optimize,
+        # The surfaces are reconstructed later
+        with_triangles=False,
     )
 
     del size_field
@@ -1494,11 +1498,8 @@ def create_mesh(
 
     logger.info(f"Time to mesh: {format_time(time.perf_counter() - start)}")
 
-    # The surfaces are reconstructed later
     start = time.perf_counter()
-    m = m.crop_mesh(elm_type=4)
-
-    m = _fix_labels(m, label_img)
+    _warn_dropped_labels(m, label_img)
     m = _relabel_microtets(m)
 
     if debug:
