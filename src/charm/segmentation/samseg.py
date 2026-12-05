@@ -253,7 +253,6 @@ class Samseg:
                     class_likelihoods,
                     voxel_selection,
                     {
-                        "Verbose": False,
                         "MaximalDeformationStopCriterion": options.maximal_deformation_stop_criterion,
                         "LineSearchMaximalDeformationIntervalStopCriterion": options.line_search_maximal_deformation_interval_stop_criterion,
                         "MaximumNumberOfIterations": options.maximum_number_of_deformation_iterations,

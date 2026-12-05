@@ -11,15 +11,15 @@ else()
 endif()
 
 add_library(kvlGEMSCommon STATIC
-  core/kvlAtlasMeshCollection.cxx
+  core/kvlAtlasMesh.cxx
   core/kvlAtlasMeshDeformationLBFGSOptimizer.cxx
-  core/kvlAtlasMeshDeformationOptimizer.cxx
   core/kvlAtlasMeshPositionCostAndGradientCalculator.cxx
   core/kvlAtlasMeshToIntensityImageCostAndGradientCalculator.cxx
   core/kvlAtlasMeshToPointSetCostAndGradientCalculator.cxx
   core/kvlMutualInformationCostAndGradientCalculator.cxx
-  core/kvlTetrahedronTable.cxx
+  core/kvlSegmentation.cxx
 )
+target_compile_features(kvlGEMSCommon PUBLIC cxx_std_20)
 target_include_directories(kvlGEMSCommon PUBLIC core "${CMAKE_CURRENT_BINARY_DIR}/ITKFactoryRegistration")
 target_link_libraries(kvlGEMSCommon PUBLIC ${ITK_LIBRARIES})
 foreach(factory IN LISTS ITK_FACTORY_LIST)
@@ -43,7 +43,6 @@ charm_add_module(gemsbindings
   bindings/module.cxx
   bindings/pyKvlImage.cxx
   bindings/pyKvlMesh.cxx
-  bindings/pyKvlTransform.cxx
 )
 target_include_directories(gemsbindings PRIVATE bindings)
 target_compile_options(gemsbindings PRIVATE ${GEMS_WARNINGS})

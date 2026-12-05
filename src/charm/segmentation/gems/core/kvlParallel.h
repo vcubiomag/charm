@@ -1,11 +1,13 @@
-#ifndef __kvlParallel_h
-#define __kvlParallel_h
+#pragma once
 
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <span>
+#include <vector>
 
 #include "itkMultiThreaderBase.h"
+#include "kvlCacheLineAllocator.h"
 
 namespace kvl
 {
@@ -27,15 +29,22 @@ void ParallelFor( std::size_t count, TBody&& body )
     return;
     }
 
+  // Every worker writes the counter, so it gets a cache line of its own. Anything else in its line, like the state of the
+  // caller's loop on the same stack, would be reloaded from another core after every index.
+  struct alignas( cacheLineSize ) Counter
+  {
+    std::atomic< std::size_t >  m_Next{ 0 };
+  };
+  Counter  counter;
+
   const auto  threader = itk::MultiThreaderBase::New();
-  std::atomic< std::size_t >  next{ 0 };
   threader->SetNumberOfWorkUnits( static_cast< itk::ThreadIdType >( numberOfWorkers ) );
   threader->ParallelizeArray(
     0, numberOfWorkers,
     [ & ]( itk::SizeValueType )
       {
-      for ( std::size_t index = next.fetch_add( 1, std::memory_order_relaxed ); index < count;
-            index = next.fetch_add( 1, std::memory_order_relaxed ) )
+      for ( std::size_t index = counter.m_Next.fetch_add( 1, std::memory_order_relaxed ); index < count;
+            index = counter.m_Next.fetch_add( 1, std::memory_order_relaxed ) )
         {
         body( index );
         }
@@ -43,20 +52,43 @@ void ParallelFor( std::size_t count, TBody&& body )
     nullptr );
 }
 
-// Splits [ 0, count ) into blocks of at most blockSize and calls body( blockNumber, first, last ). The block grid
-// depends only on count, so reducing per-block results in block order rounds identically for any number of threads.
+// Splits [ 0, count ) into blocks of at most blockSize and calls body( first, last ) for each in parallel
 template< typename TBody >
-std::size_t ParallelForBlocks( std::size_t count, std::size_t blockSize, TBody&& body )
+void ParallelForBlocks( std::size_t count, std::size_t blockSize, TBody&& body )
 {
+  ParallelFor( ( count + blockSize - 1 ) / blockSize,
+               [ & ]( std::size_t block )
+                 {
+                 body( block * blockSize, std::min( count, ( block + 1 ) * blockSize ) );
+                 } );
+}
+
+// Sums what body( first, last, sums ) adds to numberOfValues zeros for each block of [ 0, count ). The blocks are summed
+// in order, so that the rounding of the result doesn't depend on the number of threads.
+template< typename TBody >
+std::vector< double > ParallelSum( std::size_t count, std::size_t blockSize, std::size_t numberOfValues, TBody&& body )
+{
+  // Each block's sums start on a cache line of their own, since threads write them throughout their blocks
+  constexpr std::size_t  valuesPerLine = cacheLineSize / sizeof( double );
   const std::size_t  numberOfBlocks = ( count + blockSize - 1 ) / blockSize;
+  const std::size_t  stride = ( numberOfValues + valuesPerLine - 1 ) / valuesPerLine * valuesPerLine;
+  ThreadBuffer< double >  blockSums( numberOfBlocks * stride, 0.0 );
   ParallelFor( numberOfBlocks,
                [ & ]( std::size_t block )
                  {
-                 body( block, block * blockSize, std::min( count, ( block + 1 ) * blockSize ) );
+                 body( block * blockSize, std::min( count, ( block + 1 ) * blockSize ),
+                       std::span< double >( blockSums ).subspan( block * stride, numberOfValues ) );
                  } );
-  return numberOfBlocks;
+
+  std::vector< double >  sums( numberOfValues, 0.0 );
+  for ( std::size_t block = 0; block < numberOfBlocks; block++ )
+    {
+    for ( std::size_t value = 0; value < numberOfValues; value++ )
+      {
+      sums[ value ] += blockSums[ block * stride + value ];
+      }
+    }
+  return sums;
 }
 
 } // end namespace kvl
-
-#endif

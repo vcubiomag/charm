@@ -140,7 +140,7 @@ class AffineRegistration:
                             mesh.points = template_to_subject(
                                 positions_in_template_space, gems.KvlTransform(image_to_image)
                             )
-                            cost = calculator.evaluate_mesh_cost(mesh)
+                            cost = calculator.evaluate_mesh_position(mesh)[0]
                             if cost < best_cost:
                                 best_cost = cost
                                 best = GridSearchResult(
@@ -263,11 +263,9 @@ class AffineRegistration:
 
         calculator = gems.KvlCostAndGradientCalculator("MutualInformation", [self.image], "Affine")
         optimizer = gems.KvlOptimizer(
-            "L-BFGS",
             mesh,
             calculator,
             {
-                "Verbose": 0,
                 "MaximalDeformationStopCriterion": maximal_deformation_stop_criterion,
                 "LineSearchMaximalDeformationIntervalStopCriterion": maximal_deformation_stop_criterion,
                 "BFGS-MaximumMemoryLength": 12.0,  # Affine registration only has 12 DOF

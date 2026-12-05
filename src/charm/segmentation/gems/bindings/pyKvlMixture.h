@@ -1,38 +1,44 @@
-#ifndef GEMS_PYKVLMIXTURE_H
-#define GEMS_PYKVLMIXTURE_H
+#pragma once
 
-#include <algorithm>
-#include <memory>
+#include <cstdint>
 #include <numeric>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 #include "kvlGaussianMixture.h"
 #include "pyKvlNumpy.h"
 
-using RowMatrix = nb::ndarray<const double, nb::ndim<2>, nb::c_contig>;
-using RowTensor = nb::ndarray<const double, nb::ndim<3>, nb::c_contig>;
-using RowVector = nb::ndarray<const double, nb::ndim<1>, nb::c_contig>;
-
 inline kvl::GaussianMixtureModel MakeMixtureModel(const RowMatrix &means, const RowTensor &inverseCholeskys, const RowVector &logScales,
                                                   const std::vector<int> &numberOfGaussiansPerClass) {
+    const size_t numberOfGaussians = means.shape(0);
+    const size_t numberOfContrasts = means.shape(1);
     std::vector<size_t> classOffsets(numberOfGaussiansPerClass.size() + 1, 0);
     std::partial_sum(numberOfGaussiansPerClass.begin(), numberOfGaussiansPerClass.end(), classOffsets.begin() + 1);
-    return {means.shape(1), std::move(classOffsets), means.data(), inverseCholeskys.data(), logScales.data()};
+    if (classOffsets.back() != numberOfGaussians || logScales.shape(0) != numberOfGaussians || inverseCholeskys.shape(0) != numberOfGaussians ||
+        inverseCholeskys.shape(1) != numberOfContrasts || inverseCholeskys.shape(2) != numberOfContrasts) {
+        throw std::invalid_argument("the means, inverse Choleskys and log scales must be of the same Gaussians, as many as there are per class");
+    }
+    return {numberOfContrasts, std::move(classOffsets), {means.data(), means.size()}, {inverseCholeskys.data(), inverseCholeskys.size()},
+            {logScales.data(), logScales.size()}};
 }
 
 template <typename T>
-NumpyArray<T> VectorToNumpy(const std::vector<T> &values, size_t rows, size_t columns) {
-    auto *data = allocateZeroedArray<T>(values.size());
-    std::copy(values.begin(), values.end(), data);
-    return createNumpyArrayCStyle<T>({rows, columns}, data);
+NumpyArray<T> VectorToNumpy(const std::vector<T> &values, size_t rows) {
+    auto array = MakeArray<T>({rows, values.size() / rows});
+    std::ranges::copy(values, array.data());
+    return array;
 }
 
-// The class priors of the modeled voxels, along with the posteriors of the E-step last run on them
+// The class priors of the modeled voxels, along with the posteriors of the last E-step that kept them
 class KvlSparsePriors {
     kvl::SparsePriors priors;
-    std::vector<std::uint32_t> posteriorOffsets;
-    std::vector<float> posteriors;
-    std::vector<size_t> posteriorClassOffsets;
+    kvl::SparsePosteriors posteriors;
+
+    void CheckData(const RowMatrix &data, size_t numberOfContrasts) const {
+        if (data.shape(0) != priors.GetNumberOfVoxels() || data.shape(1) != numberOfContrasts) {
+            throw std::invalid_argument("the data must have a row for each voxel and a column for each contrast");
+        }
+    }
 
 public:
     explicit KvlSparsePriors(kvl::SparsePriors &&priors) : priors(std::move(priors)) {}
@@ -41,85 +47,33 @@ public:
                                                             const RowVector &logScales, const std::vector<int> &numberOfGaussiansPerClass,
                                                             bool keepPosteriors) {
         const auto model = MakeMixtureModel(means, inverseCholeskys, logScales, numberOfGaussiansPerClass);
-        posteriorClassOffsets = model.m_ClassOffsets;
-        if (keepPosteriors && posteriorOffsets.empty()) {
-            const size_t numberOfVoxels = priors.GetNumberOfVoxels();
-            posteriorOffsets.resize(numberOfVoxels + 1, 0);
-            for (size_t voxel = 0; voxel < numberOfVoxels; voxel++) {
-                std::uint32_t count = 0;
-                for (std::uint32_t entry = priors.m_Offsets[voxel]; entry < priors.m_Offsets[voxel + 1]; entry++) {
-                    count += numberOfGaussiansPerClass[priors.m_Classes[entry]];
-                }
-                posteriorOffsets[voxel + 1] = posteriorOffsets[voxel] + count;
-            }
-            posteriors.resize(posteriorOffsets.back());
-        }
-        auto [minLogLikelihood, statistics] = kvl::ComputePosteriors(data.data(), priors, model, posteriorOffsets.data(), keepPosteriors ? posteriors.data() : nullptr);
-        const size_t numberOfGaussians = means.shape(0);
-        return {minLogLikelihood, VectorToNumpy(statistics, numberOfGaussians, statistics.size() / numberOfGaussians)};
+        CheckData(data, model.m_NumberOfContrasts);
+        auto [minLogLikelihood, statistics] = kvl::ComputePosteriors(data.data(), priors, model, keepPosteriors ? &posteriors : nullptr);
+        return {minLogLikelihood, VectorToNumpy(statistics, model.GetNumberOfGaussians())};
     }
 
     NumpyArray<double> ComputeClassStatistics(const RowMatrix &data, size_t numberOfClasses) const {
-        const auto statistics = kvl::ComputeClassStatistics(data.data(), priors, data.shape(1), numberOfClasses);
-        return VectorToNumpy(statistics, numberOfClasses, statistics.size() / numberOfClasses);
+        CheckData(data, data.shape(1));
+        return VectorToNumpy(kvl::ComputeClassStatistics(data.data(), priors, data.shape(1), numberOfClasses), numberOfClasses);
     }
 
-    // For the bias field fit: the ( voxels x contrast pairs ) sums over Gaussians of posterior * pairWeights, and the
-    // ( voxels x contrasts ) right-hand sides, both from the posteriors of the last E-step
     NumpyArray<float> ComputeBiasFieldTerms(const RowMatrix &maskedImages, const RowMatrix &pairWeights, const RowMatrix &weightedMeans,
                                             const std::vector<int> &firstContrasts, const std::vector<int> &secondContrasts) const {
-        const size_t numberOfVoxels = priors.GetNumberOfVoxels();
-        const size_t numberOfPairs = pairWeights.shape(1);
         const size_t numberOfContrasts = maskedImages.shape(1);
-        const size_t numberOfColumns = numberOfPairs + numberOfContrasts;
-        auto *terms = allocateZeroedArray<float>(numberOfVoxels * numberOfColumns);
-        const double *pairs = pairWeights.data();
-        const double *means = weightedMeans.data();
-        const double *images = maskedImages.data();
-        kvl::detail::DispatchOnContrasts(numberOfContrasts, [&](auto contrastsConstant) {
-            constexpr int TContrasts = decltype(contrastsConstant)::value;
-            constexpr int TPairs = TContrasts * (TContrasts + 1) / 2;
-            const int contrasts = TContrasts ? TContrasts : static_cast<int>(numberOfContrasts);
-            const int pairsPerVoxel = TContrasts ? TPairs : static_cast<int>(numberOfPairs);
-            kvl::ParallelForBlocks(numberOfVoxels, kvl::detail::blockSize, [&](size_t, size_t first, size_t last) {
-                std::vector<double> buffer(pairsPerVoxel + contrasts);
-                double *weights = buffer.data();
-                double *rightHandSides = weights + pairsPerVoxel;
-                for (size_t voxel = first; voxel < last; voxel++) {
-                    std::fill_n(weights, pairsPerVoxel + contrasts, 0.0);
-                    std::uint32_t position = posteriorOffsets[voxel];
-                    for (std::uint32_t entry = priors.m_Offsets[voxel]; entry < priors.m_Offsets[voxel + 1]; entry++) {
-                        const size_t classNumber = priors.m_Classes[entry];
-                        for (size_t gaussian = posteriorClassOffsets[classNumber]; gaussian < posteriorClassOffsets[classNumber + 1]; gaussian++) {
-                            const double posterior = posteriors[position++];
-                            const double *gaussianPairs = pairs + gaussian * pairsPerVoxel;
-                            const double *gaussianMeans = means + gaussian * contrasts;
-                            for (int pair = 0; pair < pairsPerVoxel; pair++) {
-                                weights[pair] += posterior * gaussianPairs[pair];
-                            }
-                            for (int contrast = 0; contrast < contrasts; contrast++) {
-                                rightHandSides[contrast] -= posterior * gaussianMeans[contrast];
-                            }
-                        }
-                    }
-                    const double *intensities = images + voxel * contrasts;
-                    float *row = terms + voxel * numberOfColumns;
-                    for (int pair = 0; pair < pairsPerVoxel; pair++) {
-                        const int contrast1 = firstContrasts[pair];
-                        const int contrast2 = secondContrasts[pair];
-                        rightHandSides[contrast1] += weights[pair] * intensities[contrast2];
-                        if (contrast1 != contrast2) {
-                            rightHandSides[contrast2] += weights[pair] * intensities[contrast1];
-                        }
-                        row[pair] = static_cast<float>(weights[pair]);
-                    }
-                    for (int contrast = 0; contrast < contrasts; contrast++) {
-                        row[pairsPerVoxel + contrast] = static_cast<float>(rightHandSides[contrast]);
-                    }
-                }
-            });
-        });
-        return createNumpyArrayCStyle({numberOfVoxels, numberOfColumns}, terms);
+        const size_t numberOfPairs = firstContrasts.size();
+        CheckData(maskedImages, numberOfContrasts);
+        if (posteriors.m_Values.empty()) {
+            throw std::logic_error("compute_posteriors must keep the posteriors first");
+        }
+        const size_t numberOfGaussians = posteriors.m_ClassOffsets.back();
+        if (secondContrasts.size() != numberOfPairs || pairWeights.shape(0) != numberOfGaussians || pairWeights.shape(1) != numberOfPairs ||
+            weightedMeans.shape(0) != numberOfGaussians || weightedMeans.shape(1) != numberOfContrasts) {
+            throw std::invalid_argument("the pair weights and weighted means must have a row for each Gaussian and a column for each pair or contrast");
+        }
+        auto terms = MakeArray<float>({priors.GetNumberOfVoxels(), numberOfPairs + numberOfContrasts});
+        kvl::ComputeBiasFieldTerms(priors, posteriors, maskedImages.data(), numberOfContrasts, pairWeights.data(), weightedMeans.data(),
+                                   firstContrasts, secondContrasts, terms.data());
+        return terms;
     }
 };
 
@@ -132,7 +86,7 @@ inline void ScatterToVolume(const nb::ndarray<const float, nb::ndim<2>, nb::c_co
     const float *source = values.data() + column;
     const std::int64_t *offsets = voxels.data();
     double *destination = volume.data();
-    kvl::ParallelForBlocks(voxels.shape(0), kvl::detail::blockSize, [&](size_t, size_t first, size_t last) {
+    kvl::ParallelForBlocks(voxels.shape(0), kvl::detail::blockSize, [&](size_t first, size_t last) {
         for (size_t i = first; i < last; i++) {
             destination[offsets[i]] = source[i * numberOfColumns];
         }
@@ -152,7 +106,7 @@ inline void SubtractBiasField(const RowMatrix &images, size_t column, const RowT
     const double *basis = basisFunctions.data();
     const size_t n0 = basisFunctions.shape(0);
     const size_t M = basisFunctions.shape(1);
-    kvl::ParallelForBlocks(voxels.shape(0), kvl::detail::blockSize, [&](size_t, size_t first, size_t last) {
+    kvl::ParallelForBlocks(voxels.shape(0), kvl::detail::blockSize, [&](size_t first, size_t last) {
         for (size_t i = first; i < last; i++) {
             const size_t offset = offsets[i];
             const double *rowValues = coefficients + (offset / n0) * M;
@@ -168,7 +122,9 @@ inline void SubtractBiasField(const RowMatrix &images, size_t column, const RowT
 
 inline void ComputeClassLikelihoods(const RowMatrix &data, const RowMatrix &means, const RowTensor &inverseCholeskys, const RowVector &logScales,
                                     const std::vector<int> &numberOfGaussiansPerClass, const nb::ndarray<float, nb::ndim<2>, nb::c_contig> &likelihoods) {
-    kvl::ComputeClassLikelihoods(data.data(), data.shape(0), MakeMixtureModel(means, inverseCholeskys, logScales, numberOfGaussiansPerClass), likelihoods.data());
+    const auto model = MakeMixtureModel(means, inverseCholeskys, logScales, numberOfGaussiansPerClass);
+    if (data.shape(1) != model.m_NumberOfContrasts || likelihoods.shape(0) != data.shape(0) || likelihoods.shape(1) != model.GetNumberOfClasses()) {
+        throw std::invalid_argument("the likelihoods must be voxels x classes, and the data voxels x contrasts");
+    }
+    kvl::ComputeClassLikelihoods(data.data(), data.shape(0), model, likelihoods.data());
 }
-
-#endif //GEMS_PYKVLMIXTURE_H

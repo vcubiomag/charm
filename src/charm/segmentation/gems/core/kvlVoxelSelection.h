@@ -1,9 +1,10 @@
-#ifndef __kvlVoxelSelection_h
-#define __kvlVoxelSelection_h
+#pragma once
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 #include "kvlTetrahedronRasterizer.h"
@@ -29,6 +30,10 @@ public:
   {
     for ( std::size_t i = 0; i < numberOfVoxels; i++ )
       {
+      if ( voxels[ i ] < 0 || static_cast< std::size_t >( voxels[ i ] ) >= 64 * m_Bits.size() || ( i > 0 && voxels[ i ] <= voxels[ i - 1 ] ) )
+        {
+        throw std::invalid_argument( "the voxels must be ascending offsets into the image" );
+        }
       const std::size_t  voxel = static_cast< std::size_t >( voxels[ i ] );
       m_Bits[ voxel / 64 ] |= std::uint64_t( 1 ) << ( voxel % 64 );
       }
@@ -37,7 +42,7 @@ public:
     for ( std::size_t word = 0; word < m_Bits.size(); word++ )
       {
       m_Ranks[ word ] = rank;
-      rank += PopulationCount( m_Bits[ word ] );
+      rank += std::popcount( m_Bits[ word ] );
       }
   }
 
@@ -64,13 +69,11 @@ public:
       const std::int32_t  y = ys[ i ];
       const std::int32_t  z = zs[ i ];
       const std::size_t  offset = x + m_Size[ 0 ] * ( y + m_Size[ 1 ] * static_cast< std::size_t >( z ) );
-      const std::size_t  word = offset / 64;
-      const int  bit = static_cast< int >( offset % 64 );
       xs[ kept ] = x;
       ys[ kept ] = y;
       zs[ kept ] = z;
-      rows[ kept ] = m_Ranks[ word ] + PopulationCount( m_Bits[ word ] & ( ( std::uint64_t( 1 ) << bit ) - 1 ) );
-      kept += ( m_Bits[ word ] >> bit ) & 1;
+      rows[ kept ] = this->Rank( offset );
+      kept += this->IsSelected( offset );
       }
     return kept;
   }
@@ -78,13 +81,7 @@ public:
   // The row number of the voxel at an F-order offset if it's selected, or -1 otherwise
   std::int64_t GetRow( std::size_t offset ) const
   {
-    const std::size_t  word = offset / 64;
-    const int  bit = static_cast< int >( offset % 64 );
-    if ( !( ( m_Bits[ word ] >> bit ) & 1 ) )
-      {
-      return -1;
-      }
-    return m_Ranks[ word ] + PopulationCount( m_Bits[ word ] & ( ( std::uint64_t( 1 ) << bit ) - 1 ) );
+    return this->IsSelected( offset ) ? std::int64_t( this->Rank( offset ) ) : -1;
   }
 
   // Calls visit( i, row ) for the selected voxels among the count voxels from the F-order offset voxel on, with i the
@@ -95,7 +92,7 @@ public:
     std::size_t  word = static_cast< std::size_t >( voxel ) / 64;
     const int  bit = static_cast< int >( voxel % 64 );
     std::uint64_t  bits = m_Bits[ word ] >> bit;
-    std::uint32_t  row = m_Ranks[ word ] + PopulationCount( m_Bits[ word ] & ( ( std::uint64_t( 1 ) << bit ) - 1 ) );
+    std::uint32_t  row = this->Rank( voxel );
     int  remainingInWord = 64 - bit;
     for ( long i = 0; i < count; i++ )
       {
@@ -113,18 +110,16 @@ public:
   }
 
 private:
-  static std::uint32_t PopulationCount( std::uint64_t bits )
+  std::uint32_t IsSelected( std::size_t offset ) const
   {
-#if defined( __GNUC__ ) || defined( __clang__ )
-    return static_cast< std::uint32_t >( __builtin_popcountll( bits ) );
-#else
-    std::uint32_t  count = 0;
-    for ( ; bits; bits &= bits - 1 )
-      {
-      count++;
-      }
-    return count;
-#endif
+    return ( m_Bits[ offset / 64 ] >> ( offset % 64 ) ) & 1;
+  }
+
+  // The number of selected voxels before the one at offset
+  std::uint32_t Rank( std::size_t offset ) const
+  {
+    const std::uint64_t  before = ( std::uint64_t( 1 ) << ( offset % 64 ) ) - 1;
+    return m_Ranks[ offset / 64 ] + std::popcount( m_Bits[ offset / 64 ] & before );
   }
 
   ImageSize  m_Size{};
@@ -134,5 +129,3 @@ private:
 };
 
 } // end namespace kvl
-
-#endif

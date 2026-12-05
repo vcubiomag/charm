@@ -1,5 +1,4 @@
-#ifndef __kvlTetrahedronRasterizer_h
-#define __kvlTetrahedronRasterizer_h
+#pragma once
 
 #include <algorithm>
 #include <array>
@@ -7,7 +6,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <vector>
+
+#include "kvlCacheLineAllocator.h"
 
 namespace kvl
 {
@@ -18,9 +20,9 @@ using ImageSize = std::array< long, 3 >;
 // the last voxel.
 struct VoxelList
 {
-  std::vector< std::int32_t >  m_X;
-  std::vector< std::int32_t >  m_Y;
-  std::vector< std::int32_t >  m_Z;
+  ThreadBuffer< std::int32_t >  m_X;
+  ThreadBuffer< std::int32_t >  m_Y;
+  ThreadBuffer< std::int32_t >  m_Z;
 
   void Reserve( std::size_t capacity )
   {
@@ -49,8 +51,9 @@ struct VoxelList
 class TetrahedronRasterizer
 {
 public:
-  template< typename TPoint >
-  TetrahedronRasterizer( const TPoint& p0, const TPoint& p1, const TPoint& p2, const TPoint& p3, const ImageSize& size )
+  using Point = std::array< double, 3 >;
+
+  TetrahedronRasterizer( const Point& p0, const Point& p1, const Point& p2, const Point& p3, const ImageSize& size )
   {
     // Images are cropped around the head while meshes are not, so many tetrahedra don't overlap with the image at all
     for ( int axis = 0; axis < 3; axis++ )
@@ -71,17 +74,17 @@ public:
       }
 
     constexpr double  infinity = std::numeric_limits< double >::infinity();
-    const std::array< const TPoint*, 4 >  vertices{ &p0, &p1, &p2, &p3 };
+    const std::array< Point, 4 >  vertices{ p0, p1, p2, p3 };
     for ( int i = 0; i < 4; i++ )
       {
-      m_VerticesYZ[ i ] = { ( *vertices[ i ] )[ 1 ], ( *vertices[ i ] )[ 2 ] };
+      m_VerticesYZ[ i ] = { vertices[ i ][ 1 ], vertices[ i ][ 2 ] };
       }
     constexpr int  faces[ 4 ][ 3 ] = { { 1, 2, 3 }, { 0, 2, 3 }, { 0, 1, 3 }, { 0, 1, 2 } };
     for ( int i = 0; i < 4; i++ )
       {
-      const TPoint&  a = *vertices[ faces[ i ][ 0 ] ];
-      const TPoint&  b = *vertices[ faces[ i ][ 1 ] ];
-      const TPoint&  c = *vertices[ faces[ i ][ 2 ] ];
+      const Point&  a = vertices[ faces[ i ][ 0 ] ];
+      const Point&  b = vertices[ faces[ i ][ 1 ] ];
+      const Point&  c = vertices[ faces[ i ][ 2 ] ];
       const double  u[ 3 ] = { b[ 0 ] - a[ 0 ], b[ 1 ] - a[ 1 ], b[ 2 ] - a[ 2 ] };
       const double  v[ 3 ] = { c[ 0 ] - a[ 0 ], c[ 1 ] - a[ 1 ], c[ 2 ] - a[ 2 ] };
       m_NormalX[ i ] = u[ 1 ] * v[ 2 ] - u[ 2 ] * v[ 1 ];
@@ -328,10 +331,10 @@ public:
 private:
   struct RowList
   {
-    std::vector< std::int32_t >  m_Y;
-    std::vector< std::int32_t >  m_Z;
-    std::vector< std::int32_t >  m_Starts;
-    std::vector< std::int32_t >  m_Lengths;
+    ThreadBuffer< std::int32_t >  m_Y;
+    ThreadBuffer< std::int32_t >  m_Z;
+    ThreadBuffer< std::int32_t >  m_Starts;
+    ThreadBuffer< std::int32_t >  m_Lengths;
 
     void Reserve( std::size_t capacity )
     {
@@ -489,5 +492,3 @@ private:
 };
 
 } // end namespace kvl
-
-#endif

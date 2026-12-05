@@ -1,7 +1,10 @@
 #include "kvlAtlasMeshDeformationLBFGSOptimizer.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <numeric>
+#include <utility>
 
 #include "kvlParallel.h"
 
@@ -11,62 +14,207 @@ namespace kvl
 namespace
 {
 
+using Vector = ThreadBuffer< double >;
+
 constexpr std::size_t  blockSize = 1 << 12;
 
-const double* Begin( const AtlasPositionGradientContainerType* deformation )
+double Dot( const Vector& a, const Vector& b )
 {
-  return deformation->CastToSTLConstContainer().data()->GetDataPointer();
+  return std::inner_product( a.begin(), a.end(), b.begin(), 0.0 );
 }
 
-double* Begin( AtlasPositionGradientContainerType* deformation )
+// The largest length of the 3-vector of a node
+double MaximalDeformation( const Vector& deformation )
 {
-  return deformation->CastToSTLContainer().data()->GetDataPointer();
+  double  maximalSquaredLength = 0.0;
+  for ( std::size_t node = 0; node < deformation.size() / 3; node++ )
+    {
+    const auto  vector = NodeAt( deformation, node );
+    maximalSquaredLength = std::max( maximalSquaredLength, vector[ 0 ] * vector[ 0 ] + vector[ 1 ] * vector[ 1 ] + vector[ 2 ] * vector[ 2 ] );
+    }
+  return std::sqrt( maximalSquaredLength );
 }
 
-// The inner products of vector with each of others, in one pass over the memory. The per-block results are summed in block
-// order to not depend on the number of threads.
-std::vector< double > ComputeInnerProducts( const AtlasPositionGradientContainerType* vector,
-                                            const std::vector< const AtlasPositionGradientContainerType* >& others )
+// The inner products of vector with each of others, in one pass over the memory
+std::vector< double > ComputeInnerProducts( const Vector& vector, const std::vector< const Vector* >& others )
 {
-  const std::size_t  numberOfElements = 3 * vector->Size();
-  const std::size_t  numberOfBlocks = ( numberOfElements + blockSize - 1 ) / blockSize;
-  std::vector< double >  blockResults( numberOfBlocks * others.size() );
-  const double*  values = Begin( vector );
-  ParallelForBlocks( numberOfElements, blockSize,
-    [ & ]( std::size_t block, std::size_t first, std::size_t last )
+  return ParallelSum( vector.size(), blockSize, others.size(),
+    [ & ]( std::size_t first, std::size_t last, std::span< double > products )
       {
       for ( std::size_t i = 0; i < others.size(); i++ )
         {
-        blockResults[ block * others.size() + i ] = std::inner_product( values + first, values + last, Begin( others[ i ] ) + first, 0.0 );
+        products[ i ] = std::inner_product( vector.begin() + first, vector.begin() + last, others[ i ]->begin() + first, 0.0 );
         }
       } );
-
-  std::vector< double >  results( others.size(), 0.0 );
-  for ( std::size_t block = 0; block < numberOfBlocks; block++ )
-    {
-    for ( std::size_t i = 0; i < others.size(); i++ )
-      {
-      results[ i ] += blockResults[ block * others.size() + i ];
-      }
-    }
-  return results;
 }
+
+// One evaluated point along the search direction
+struct LineSearchPoint
+{
+  double  m_Alpha;
+  double  m_Cost;
+  double  m_DirectionalDerivative;
+  Vector  m_Gradient;
+};
 
 } // end anonymous namespace
 
-void
 AtlasMeshDeformationLBFGSOptimizer
-::WipeMemory()
+::AtlasMeshDeformationLBFGSOptimizer( std::shared_ptr< AtlasMesh > mesh,
+                                      std::shared_ptr< AtlasMeshPositionCostAndGradientCalculator > calculator )
+  : m_Mesh( std::move( mesh ) ), m_Calculator( std::move( calculator ) )
 {
-  m_OldGradient = nullptr;
-  m_OldSearchDirection = nullptr;
-  m_Ss.clear();
-  m_Ys.clear();
-  m_SYs.clear();
-  m_YYs.clear();
 }
 
-AtlasMeshDeformationOptimizer::Deformation::Pointer
+void
+AtlasMeshDeformationLBFGSOptimizer
+::SetMesh( std::shared_ptr< AtlasMesh > mesh )
+{
+  m_Mesh = std::move( mesh );
+  m_Initialized = false;
+}
+
+void
+AtlasMeshDeformationLBFGSOptimizer
+::SetCalculator( std::shared_ptr< AtlasMeshPositionCostAndGradientCalculator > calculator )
+{
+  m_Calculator = std::move( calculator );
+  m_Initialized = false;
+  m_IterationNumber = 0;
+}
+
+double
+AtlasMeshDeformationLBFGSOptimizer
+::Evaluate( const Vector& position, Vector& gradient )
+{
+  gradient.resize( position.size() );
+  return m_Calculator->Evaluate( *m_Mesh, position, gradient );
+}
+
+double
+AtlasMeshDeformationLBFGSOptimizer
+::Step()
+{
+  if ( m_IterationNumber >= m_MaximumNumberOfIterations )
+    {
+    return 0.0;
+    }
+
+  if ( !m_Initialized )
+    {
+    const auto  positions = m_Mesh->GetPositions();
+    m_Position.assign( positions.begin(), positions.end() );
+    m_Cost = this->Evaluate( m_Position, m_Gradient );
+    m_Initialized = true;
+    }
+
+  const std::optional< double >  maximalDeformation = this->Iterate();
+  if ( !maximalDeformation )
+    {
+    return 0.0;
+    }
+  std::ranges::copy( m_Position, m_Mesh->GetPositions().begin() );
+
+  if ( *maximalDeformation <= m_MaximalDeformationStopCriterion && ( m_IterationNumber > 0 || *maximalDeformation == 0.0 ) )
+    {
+    return 0.0;
+    }
+  m_IterationNumber++;
+  return *maximalDeformation;
+}
+
+std::optional< double >
+AtlasMeshDeformationLBFGSOptimizer
+::Iterate()
+{
+  // The search direction is -H * gradient, with H the L-BFGS approximation of the inverse Hessian built from
+  // H_0 = gamma * I and the stored differences in position and gradient
+  double  gamma = 0.0;
+  if ( m_OldSearchDirection.empty() )
+    {
+    // With no history the direction is -gamma * gradient, and the line search starts at alpha = 1, so the first try
+    // moves the farthest node by m_StartDistance
+    gamma = m_StartDistance / MaximalDeformation( m_Gradient );
+    }
+  else
+    {
+    // s = x - xOld = alphaUsed * pOld, scaled in place since the old search direction isn't needed anymore
+    Vector  s = std::move( m_OldSearchDirection );
+    for ( double& value : s )
+      {
+      value *= m_AlphaUsedLastTime;
+      }
+    Vector  y( m_Gradient.size() );
+    std::ranges::transform( m_Gradient, m_OldGradient, y.begin(), std::minus<>() );
+
+    const double  inverseRho = Dot( s, y );
+    if ( inverseRho > 1e-10 )
+      {
+      m_Ss.insert( m_Ss.begin(), std::move( s ) );
+      m_Ys.insert( m_Ys.begin(), std::move( y ) );
+      if ( m_Ss.size() > m_MaximumMemoryLength )
+        {
+        m_Ss.pop_back();
+        m_Ys.pop_back();
+        }
+
+      // Only the inner products with the new entries need computing
+      const std::size_t  memoryLength = m_Ss.size();
+      std::vector< const Vector* >  allYs;
+      std::vector< const Vector* >  allSs;
+      for ( std::size_t i = 0; i < memoryLength; i++ )
+        {
+        allYs.push_back( &m_Ys[ i ] );
+        allSs.push_back( &m_Ss[ i ] );
+        }
+      const std::vector< double >  newYProducts = ComputeInnerProducts( m_Ys.front(), allYs );
+      const std::vector< double >  newSProducts = ComputeInnerProducts( m_Ss.front(), allYs );
+      const std::vector< double >  newYWithSs = ComputeInnerProducts( m_Ys.front(), allSs );
+
+      const auto  grow =
+        [ & ]( std::vector< std::vector< double > >& matrix, const std::vector< double >& newRow, const std::vector< double >& newColumn )
+          {
+          std::vector< std::vector< double > >  grown( memoryLength, std::vector< double >( memoryLength ) );
+          for ( std::size_t i = 0; i < memoryLength; i++ )
+            {
+            grown[ 0 ][ i ] = newRow[ i ];
+            grown[ i ][ 0 ] = newColumn[ i ];
+            }
+          for ( std::size_t i = 1; i < memoryLength; i++ )
+            {
+            for ( std::size_t j = 1; j < memoryLength; j++ )
+              {
+              grown[ i ][ j ] = matrix[ i - 1 ][ j - 1 ];
+              }
+            }
+          matrix = std::move( grown );
+          };
+      grow( m_SYs, newSProducts, newYWithSs );
+      grow( m_YYs, newYProducts, newYProducts );
+
+      // gamma = ( s' * y ) / ( y' * y );
+      gamma = inverseRho / newYProducts[ 0 ];
+      }
+    }
+
+  Vector  searchDirection = this->ComputeSearchDirection( gamma );
+
+  // BFGS requires a start of 1.0 for its proof of convergence properties
+  constexpr double  startAlpha = 1.0;
+  constexpr double  c1 = 1e-4;
+  constexpr double  c2 = 0.9;
+  m_OldGradient = m_Gradient;
+  const std::optional< double >  alphaUsed = this->LineSearch( searchDirection, startAlpha, c1, c2 );
+  m_OldSearchDirection = std::move( searchDirection );
+  if ( !alphaUsed )
+    {
+    return std::nullopt;
+    }
+  m_AlphaUsedLastTime = *alphaUsed;
+  return *alphaUsed * MaximalDeformation( m_OldSearchDirection );
+}
+
+AtlasMeshDeformationLBFGSOptimizer::Vector
 AtlasMeshDeformationLBFGSOptimizer
 ::ComputeSearchDirection( double gamma ) const
 {
@@ -83,14 +231,14 @@ AtlasMeshDeformationLBFGSOptimizer
   // change from one iteration to the next. All the rest is arithmetic on these numbers, with r in the end a linear
   // combination of the gradient and the s_i and y_i: another single pass.
   const std::size_t  memoryLength = m_Ss.size();
-  std::vector< const Deformation* >  history;
-  for ( const auto& s : m_Ss )
+  std::vector< const Vector* >  history;
+  for ( const Vector& s : m_Ss )
     {
-    history.push_back( s );
+    history.push_back( &s );
     }
-  for ( const auto& y : m_Ys )
+  for ( const Vector& y : m_Ys )
     {
-    history.push_back( y );
+    history.push_back( &y );
     }
   const std::vector< double >  gradientProducts = ComputeInnerProducts( m_Gradient, history );
 
@@ -127,22 +275,18 @@ AtlasMeshDeformationLBFGSOptimizer
     }
 
   // Direction is -r
-  auto  searchDirection = Deformation::New();
-  searchDirection->CastToSTLContainer().resize( m_Gradient->Size() );
-  double*  direction = Begin( searchDirection.GetPointer() );
-  const double*  gradient = Begin( m_Gradient.GetPointer() );
-  const std::size_t  numberOfElements = 3 * m_Gradient->Size();
-  ParallelForBlocks( numberOfElements, blockSize,
-    [ & ]( std::size_t, std::size_t first, std::size_t last )
+  Vector  direction( m_Gradient.size() );
+  ParallelForBlocks( direction.size(), blockSize,
+    [ & ]( std::size_t first, std::size_t last )
       {
       for ( std::size_t k = first; k < last; k++ )
         {
-        direction[ k ] = -gamma * gradient[ k ];
+        direction[ k ] = -gamma * m_Gradient[ k ];
         }
       for ( std::size_t i = 0; i < memoryLength; i++ )
         {
-        const double*  s = Begin( m_Ss[ i ].GetPointer() );
-        const double*  y = Begin( m_Ys[ i ].GetPointer() );
+        const Vector&  s = m_Ss[ i ];
+        const Vector&  y = m_Ys[ i ];
         const double  sCoefficient = -sCoefficients[ i ];
         const double  yCoefficient = -yCoefficients[ i ];
         for ( std::size_t k = first; k < last; k++ )
@@ -151,90 +295,170 @@ AtlasMeshDeformationLBFGSOptimizer
           }
         }
       } );
-  return searchDirection;
+  return direction;
 }
 
-double
+std::optional< double >
 AtlasMeshDeformationLBFGSOptimizer
-::FindAndOptimizeNewSearchDirection()
+::LineSearch( const Vector& direction, double startAlpha, double c1, double c2 )
 {
-  // The search direction is -H * gradient, with H the L-BFGS approximation of the inverse Hessian built from
-  // H_0 = gamma * I and the stored differences in position and gradient
-  double  gamma = 0.0;
-  if ( !m_OldSearchDirection )
+  const double  initialDirectionalDerivative = Dot( m_Gradient, direction );
+  if ( initialDirectionalDerivative >= 0 )
     {
-    // With no history the direction is -gamma * gradient, and the line search starts at alpha = 1, so the first try
-    // moves the farthest node by m_StartDistance
-    gamma = m_StartDistance / ComputeMaximalDeformation( m_Gradient );
+    return std::nullopt;
     }
-  else
-    {
-    // s = x - xOld = alphaUsed * pOld, scaled in place since the old search direction isn't needed anymore
-    Deformation::Pointer  s = m_OldSearchDirection;
-    Scale( s, m_AlphaUsedLastTime );
 
-    Deformation::Pointer  y = Copy( m_Gradient );
-    AddScaled( y, -1.0, m_OldGradient );
-
-    const double  inverseRho = ComputeInnerProduct( s, y );
-    if ( inverseRho > 1e-10 )
+  Vector  position( m_Position.size() );
+  const auto  evaluate =
+    [ & ]( double alpha )
       {
-      m_Ss.insert( m_Ss.begin(), s );
-      m_Ys.insert( m_Ys.begin(), y );
-      if ( m_Ss.size() > m_MaximumMemoryLength )
+      for ( std::size_t i = 0; i < position.size(); i++ )
         {
-        m_Ss.pop_back();
-        m_Ys.pop_back();
+        position[ i ] = m_Position[ i ] + alpha * direction[ i ];
+        }
+      LineSearchPoint  point{ alpha, 0.0, 0.0, {} };
+      point.m_Cost = this->Evaluate( position, point.m_Gradient );
+      point.m_DirectionalDerivative = Dot( point.m_Gradient, direction );
+      return point;
+      };
+
+  const double  startCost = m_Cost;
+  const auto  finish =
+    [ & ]( LineSearchPoint& point )
+      {
+      for ( std::size_t i = 0; i < m_Position.size(); i++ )
+        {
+        m_Position[ i ] += point.m_Alpha * direction[ i ];
+        }
+      m_Cost = point.m_Cost;
+      m_Gradient = std::move( point.m_Gradient );
+      return point.m_Alpha;
+      };
+
+  const auto  isSufficientlyFlat =
+    [ & ]( const LineSearchPoint& point )
+      {
+      return std::abs( point.m_DirectionalDerivative ) <= -c2 * initialDirectionalDerivative;
+      };
+
+  const double  maximalDeformationOfSearchDirection = MaximalDeformation( direction );
+  const double  alphaMax = m_LineSearchMaximalDeformationLimit / maximalDeformationOfSearchDirection;
+  double  alpha = std::min( startAlpha, alphaMax );
+
+  LineSearchPoint  previous{ 0.0, startCost, initialDirectionalDerivative, m_Gradient };
+  LineSearchPoint  low{};
+  LineSearchPoint  high{};
+  bool  bracketed = false;
+  constexpr int  maximumOfBracketingIterations = 10;
+  for ( int bracketingIterationNumber = 0; bracketingIterationNumber < maximumOfBracketingIterations; bracketingIterationNumber++ )
+    {
+    LineSearchPoint  current = evaluate( alpha );
+
+    // A point that is too costly or has a positive slope brackets a minimum, so zooming can start. A point that meets
+    // both Wolfe conditions is accepted right away. Any other point means the minimum may lie farther out.
+    if ( current.m_Cost > startCost + c1 * alpha * initialDirectionalDerivative ||
+         ( current.m_Cost >= previous.m_Cost && bracketingIterationNumber > 0 ) )
+      {
+      low = std::move( previous );
+      high = std::move( current );
+      bracketed = true;
+      break;
+      }
+
+    if ( isSufficientlyFlat( current ) )
+      {
+      return finish( current );
+      }
+
+    if ( current.m_DirectionalDerivative > 0 )
+      {
+      low = std::move( current );
+      high = std::move( previous );
+      bracketed = true;
+      break;
+      }
+
+    if ( alpha >= alphaMax )
+      {
+      previous = std::move( current );
+      break;
+      }
+
+    // Expand to the minimum of a fitted cubic if it has one, but by enough to reach alphaMax within
+    // maximumOfBracketingIterations, and never beyond alphaMax
+    const double  allowableRangeMin = std::exp( std::log( alpha ) + ( std::log( alphaMax ) - std::log( alpha ) ) /
+                                                ( maximumOfBracketingIterations - bracketingIterationNumber ) );
+    const double  d1 = previous.m_DirectionalDerivative + current.m_DirectionalDerivative -
+                       3 * ( previous.m_Cost - current.m_Cost ) / ( previous.m_Alpha - alpha );
+    const double  d2Square = d1 * d1 - previous.m_DirectionalDerivative * current.m_DirectionalDerivative;
+    double  newAlpha = allowableRangeMin;
+    if ( d2Square > 0 )
+      {
+      const double  d2 = std::sqrt( d2Square );
+      newAlpha = alpha - ( alpha - previous.m_Alpha ) * ( current.m_DirectionalDerivative + d2 - d1 ) /
+                         ( current.m_DirectionalDerivative - previous.m_DirectionalDerivative + 2 * d2 );
+      newAlpha = std::min( std::max( newAlpha, allowableRangeMin ), alphaMax );
+      }
+
+    previous = std::move( current );
+    alpha = newAlpha;
+    }
+
+  if ( !bracketed )
+    {
+    // No point was bad enough to bracket a minimum or good enough to accept, so take the last one
+    return finish( previous );
+    }
+
+  while ( true )
+    {
+    // Use the minimum of the fitted cubic if it has one, otherwise bisect
+    const LineSearchPoint&  left = ( high.m_Alpha > low.m_Alpha ) ? low : high;
+    const LineSearchPoint&  right = ( high.m_Alpha > low.m_Alpha ) ? high : low;
+
+    const double  d1 = left.m_DirectionalDerivative + right.m_DirectionalDerivative -
+                       3 * ( left.m_Cost - right.m_Cost ) / ( left.m_Alpha - right.m_Alpha );
+    const double  d2Square = d1 * d1 - left.m_DirectionalDerivative * right.m_DirectionalDerivative;
+    if ( d2Square < 0 || high.m_Cost == std::numeric_limits< double >::max() )
+      {
+      alpha = ( left.m_Alpha + right.m_Alpha ) / 2;
+      }
+    else
+      {
+      const double  d2 = std::sqrt( d2Square );
+      alpha = right.m_Alpha - ( right.m_Alpha - left.m_Alpha ) * ( right.m_DirectionalDerivative + d2 - d1 ) /
+                              ( right.m_DirectionalDerivative - left.m_DirectionalDerivative + 2 * d2 );
+      }
+
+    // Staying away from the ends shrinks the interval by at least 10% per iteration
+    const double  margin = 0.1 * ( right.m_Alpha - left.m_Alpha );
+    alpha = std::min( std::max( alpha, left.m_Alpha + margin ), right.m_Alpha - margin );
+
+    LineSearchPoint  current = evaluate( alpha );
+
+    if ( current.m_Cost > startCost + c1 * alpha * initialDirectionalDerivative || current.m_Cost >= low.m_Cost )
+      {
+      high = std::move( current );
+      }
+    else
+      {
+      if ( isSufficientlyFlat( current ) )
+        {
+        return finish( current );
         }
 
-      // Only the inner products with the new entries need computing
-      const std::size_t  memoryLength = m_Ss.size();
-      std::vector< const Deformation* >  allYs( m_Ys.begin(), m_Ys.end() );
-      std::vector< const Deformation* >  allSs( m_Ss.begin(), m_Ss.end() );
-      const std::vector< double >  newYProducts = ComputeInnerProducts( y, allYs );
-      const std::vector< double >  newSProducts = ComputeInnerProducts( s, allYs );
-      const std::vector< double >  newYWithSs = ComputeInnerProducts( y, allSs );
+      if ( current.m_DirectionalDerivative * ( high.m_Alpha - low.m_Alpha ) >= 0 )
+        {
+        high = std::move( low );
+        }
+      low = std::move( current );
+      }
 
-      const auto  grow =
-        [ & ]( std::vector< std::vector< double > >& matrix, const std::vector< double >& newRow, const std::vector< double >& newColumn )
-          {
-          std::vector< std::vector< double > >  grown( memoryLength, std::vector< double >( memoryLength ) );
-          for ( std::size_t i = 0; i < memoryLength; i++ )
-            {
-            grown[ 0 ][ i ] = newRow[ i ];
-            grown[ i ][ 0 ] = newColumn[ i ];
-            }
-          for ( std::size_t i = 1; i < memoryLength; i++ )
-            {
-            for ( std::size_t j = 1; j < memoryLength; j++ )
-              {
-              grown[ i ][ j ] = matrix[ i - 1 ][ j - 1 ];
-              }
-            }
-          matrix = std::move( grown );
-          };
-      grow( m_SYs, newSProducts, newYWithSs );
-      grow( m_YYs, newYProducts, newYProducts );
-
-      // gamma = ( s' * y ) / ( y' * y );
-      gamma = inverseRho / newYProducts[ 0 ];
+    if ( std::abs( high.m_Alpha - low.m_Alpha ) * maximalDeformationOfSearchDirection < m_LineSearchMaximalDeformationIntervalStopCriterion )
+      {
+      return finish( low );
       }
     }
-
-  Deformation::Pointer  searchDirection = this->ComputeSearchDirection( gamma );
-
-  // BFGS requires a start of 1.0 for its proof of convergence properties
-  constexpr double  startAlpha = 1.0;
-  constexpr double  c1 = 1e-4;
-  constexpr double  c2 = 0.9;
-  m_OldGradient = m_Gradient;
-  m_OldSearchDirection = searchDirection;
-  double  alphaUsed = 0.0;
-  this->DoLineSearch( m_Position, m_Cost, m_Gradient, searchDirection, startAlpha, c1, c2,
-                      m_Position, m_Cost, m_Gradient, alphaUsed );
-
-  m_AlphaUsedLastTime = alphaUsed;
-  return alphaUsed * ComputeMaximalDeformation( searchDirection );
 }
 
 } // end namespace kvl

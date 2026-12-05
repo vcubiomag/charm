@@ -1,5 +1,4 @@
-#ifndef GEMS_PYKVLREGISTRATION_H
-#define GEMS_PYKVLREGISTRATION_H
+#pragma once
 
 #include <algorithm>
 #include <cmath>
@@ -95,7 +94,6 @@ public:
         optimizer->SetMinimumConvergenceValue(1e-4);
         optimizer->SetConvergenceWindowSize(5);
 
-        auto scalesEstimator = itk::RegistrationParameterScalesFromPhysicalShift<MetricType>::New();
         if (translationScale > 0) {
             OptimizerType::ScalesType scales(initialTransform->GetNumberOfParameters());
             scales.fill(1.0);
@@ -104,6 +102,7 @@ public:
             scales[scales.Size() - 3] = translationScale;
             optimizer->SetScales(scales);
         } else {
+            auto scalesEstimator = itk::RegistrationParameterScalesFromPhysicalShift<MetricType>::New();
             scalesEstimator->SetMetric(metric);
             scalesEstimator->SetTransformForward(true);
             optimizer->SetScalesEstimator(scalesEstimator);
@@ -176,8 +175,6 @@ public:
     }
 
     NumpyArray<double> GetFinalTransformation() const {
-        return transformToNumpy(finalTransform->GetMatrix(), finalTransform->GetOffset());
+        return TransformToNumpy(*finalTransform);
     }
 };
-
-#endif //GEMS_PYKVLREGISTRATION_H

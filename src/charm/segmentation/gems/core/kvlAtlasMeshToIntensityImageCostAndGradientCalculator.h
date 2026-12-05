@@ -1,50 +1,33 @@
-#ifndef __kvlAtlasMeshToIntensityImageCostAndGradientCalculator_h
-#define __kvlAtlasMeshToIntensityImageCostAndGradientCalculator_h
+#pragma once
+
+#include <cstddef>
+#include <span>
 
 #include "kvlAtlasMeshPositionCostAndGradientCalculator.h"
+#include "kvlVoxelSelection.h"
 
 namespace kvl
 {
 
-class AtlasMeshToIntensityImageCostAndGradientCalculator:
-        public AtlasMeshPositionCostAndGradientCalculator
+// The minus log-likelihood of the voxels of a selection, each a mixture of P( intensity | class ) with the interpolated
+// alphas as the weights
+class AtlasMeshToIntensityImageCostAndGradientCalculator: public AtlasMeshPositionCostAndGradientCalculator
 {
-public :
-  using Self = AtlasMeshToIntensityImageCostAndGradientCalculator;
-  using Superclass = AtlasMeshPositionCostAndGradientCalculator;
-  using Pointer = itk::SmartPointer< Self >;
-  using ConstPointer = itk::SmartPointer< const Self >;
+public:
+  // likelihoods holds P( intensity | class ) as ( voxels of the selection x classes ). The caller keeps both alive.
+  AtlasMeshToIntensityImageCostAndGradientCalculator( BoundaryCondition boundaryCondition, std::span< const float > likelihoods,
+                                                      std::size_t numberOfClasses, const VoxelSelection& voxels );
 
-  itkNewMacro( Self );
-  itkOverrideGetNameOfClassMacro(AtlasMeshToIntensityImageCostAndGradientCalculator);
-
-  // Likelihoods holds P( intensity | class ) as ( voxels of the selection x classes ). The caller keeps both alive.
-  void SetLikelihoods( const float* likelihoods, std::size_t numberOfClasses, const VoxelSelection* voxels )
-    {
-    m_Likelihoods = likelihoods;
-    m_NumberOfClasses = numberOfClasses;
-    m_Voxels = voxels;
-    }
+  double Evaluate( const AtlasMesh& mesh, std::span< const double > positions, std::span< double > gradient ) override;
 
 protected:
-  AtlasMeshToIntensityImageCostAndGradientCalculator() = default;
-  ~AtlasMeshToIntensityImageCostAndGradientCalculator() override = default;
-
-  void AddDataContribution( std::size_t tetrahedron,
-                            const AtlasMesh::PointType& p0,
-                            const AtlasMesh::PointType& p1,
-                            const AtlasMesh::PointType& p2,
-                            const AtlasMesh::PointType& p3,
+  void AddDataContribution( const TetrahedronAlphas& alphas, std::size_t tetrahedron, const Vertices& vertices,
                             TetrahedronContribution& contribution ) const override;
 
 private:
-  ITK_DISALLOW_COPY_AND_MOVE(AtlasMeshToIntensityImageCostAndGradientCalculator);
-
-  const float*  m_Likelihoods = nullptr;
-  std::size_t  m_NumberOfClasses = 0;
-  const VoxelSelection*  m_Voxels = nullptr;
+  std::span< const float >  m_Likelihoods;
+  std::size_t  m_NumberOfClasses;
+  const VoxelSelection&  m_Voxels;
 };
 
 } // end namespace kvl
-
-#endif

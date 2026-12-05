@@ -1,6 +1,7 @@
 #include "pyKvlImage.h"
 #include <algorithm>
 #include <limits>
+#include <stdexcept>
 #include "itkChangeInformationImageFilter.h"
 #include "itkDiscreteGaussianImageFilter.h"
 #include "itkImageFileReader.h"
@@ -32,7 +33,7 @@ NumpyArray<T> KvlImage::image_to_numpy(ImagePointer image) {
 
 ImagePointer KvlImage::numpy_to_image(const ImageBuffer &buffer) {
     if ( buffer.ndim() < 3 ) {
-        itkGenericExceptionMacro( "image buffer must have at least three dimensions" );
+        throw std::invalid_argument("image buffer must have at least three dimensions");
     }
 
     ImageType::SizeType  imageSize;
@@ -131,24 +132,17 @@ NumpyArray<const float> KvlImage::GetImageBuffer() const {
 }
 
 void KvlImage::Write(const std::string &fileName, const KvlTransform &transform) const {
-    ImageType::PointType   origin;
-    ImageType::SpacingType  spacing;
-    ImageType::DirectionType  direction;
-    const auto matrix = transform.m_transform->GetMatrix();
-    for ( int i = 0; i < 3; i++ )
-    {
-        origin[ i ] = transform.m_transform->GetOffset()[ i ];
-
-        double  normOfColumn = 0.0;
-        for ( int j = 0; j < 3; j++ )
-        {
-            normOfColumn += matrix[ j ][ i ] * matrix[ j ][ i ];
-        }
-        normOfColumn = sqrt( normOfColumn );
-        spacing[ i ] = normOfColumn;
-        for ( int j = 0; j < 3; j++ )
-        {
-            direction[ j ][ i ] = matrix[ j ][ i ] / normOfColumn;
+    // The columns of the matrix are the axes of the voxel grid, scaled by the spacing
+    const auto matrix = transform.m_transform->GetMatrix().GetVnlMatrix();
+    ImageType::PointType origin;
+    ImageType::SpacingType spacing;
+    ImageType::DirectionType direction;
+    for (int axis = 0; axis < 3; axis++) {
+        const auto column = matrix.get_column(axis);
+        origin[axis] = transform.m_transform->GetOffset()[axis];
+        spacing[axis] = column.magnitude();
+        for (int row = 0; row < 3; row++) {
+            direction[row][axis] = column[row] / spacing[axis];
         }
     }
 

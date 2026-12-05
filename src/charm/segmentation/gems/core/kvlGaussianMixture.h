@@ -1,14 +1,15 @@
-#ifndef __kvlGaussianMixture_h
-#define __kvlGaussianMixture_h
+#pragma once
 
-#include <array>
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
-#include "kvlFastMath.h"
 #include "kvlParallel.h"
 
 namespace kvl
@@ -32,9 +33,27 @@ struct GaussianMixtureModel
 {
   std::size_t  m_NumberOfContrasts;
   std::vector< std::size_t >  m_ClassOffsets; // First Gaussian of each class, with the number of Gaussians appended
-  const double*  m_Means; // Gaussians x contrasts
-  const double*  m_InverseCholeskys; // Gaussians x contrasts x contrasts, lower triangular
-  const double*  m_LogScales; // Gaussians
+  std::span< const double >  m_Means; // Gaussians x contrasts
+  std::span< const double >  m_InverseCholeskys; // Gaussians x contrasts x contrasts, lower triangular
+  std::span< const double >  m_LogScales; // Gaussians
+
+  std::size_t GetNumberOfClasses() const
+  {
+    return m_ClassOffsets.size() - 1;
+  }
+
+  std::size_t GetNumberOfGaussians() const
+  {
+    return m_ClassOffsets.back();
+  }
+};
+
+// The posteriors of the Gaussians of the classes of each entry of a SparsePriors, in that order
+struct SparsePosteriors
+{
+  std::vector< std::size_t >  m_ClassOffsets; // Those of the model they were computed with
+  std::vector< std::uint32_t >  m_Offsets; // Per voxel, with the number of posteriors appended
+  std::vector< float >  m_Values;
 };
 
 // The running sum of a weight, of the weight times the intensities, and of the weight times the products of
@@ -51,28 +70,31 @@ constexpr std::size_t  blockSize = 1 << 12;
 
 // Calls body with the number of contrasts as a compile time constant if it's small enough to have been specialized for,
 // which lets the compiler unroll all loops over contrasts. Otherwise that constant is 0.
-template< int... TContrasts, typename TBody >
-void DispatchOnContrasts( std::size_t numberOfContrasts, std::integer_sequence< int, TContrasts... >, TBody&& body )
-{
-  const bool  dispatched = ( ( numberOfContrasts == TContrasts ? ( body( std::integral_constant< int, TContrasts >{} ), true ) : false ) || ... );
-  if ( !dispatched )
-    {
-    body( std::integral_constant< int, 0 >{} );
-    }
-}
-
 template< typename TBody >
 void DispatchOnContrasts( std::size_t numberOfContrasts, TBody&& body )
 {
-  DispatchOnContrasts( numberOfContrasts, std::integer_sequence< int, 1, 2, 3 >{}, std::forward< TBody >( body ) );
+  switch ( numberOfContrasts )
+    {
+    case 1:
+      body( std::integral_constant< int, 1 >{} );
+      break;
+    case 2:
+      body( std::integral_constant< int, 2 >{} );
+      break;
+    case 3:
+      body( std::integral_constant< int, 3 >{} );
+      break;
+    default:
+      body( std::integral_constant< int, 0 >{} );
+    }
 }
 
 template< int TContrasts >
-inline double LogDensity( const double* intensities, const GaussianMixtureModel& model, std::size_t gaussian, std::size_t numberOfContrasts )
+double LogDensity( const double* intensities, const GaussianMixtureModel& model, std::size_t gaussian )
 {
-  const int  contrasts = TContrasts ? TContrasts : static_cast< int >( numberOfContrasts );
-  const double*  mean = model.m_Means + gaussian * contrasts;
-  const double*  inverseCholesky = model.m_InverseCholeskys + gaussian * contrasts * contrasts;
+  const int  contrasts = TContrasts ? TContrasts : static_cast< int >( model.m_NumberOfContrasts );
+  const double*  mean = model.m_Means.data() + gaussian * contrasts;
+  const double*  inverseCholesky = model.m_InverseCholeskys.data() + gaussian * contrasts * contrasts;
   double  squaredDistance = 0.0;
   for ( int row = 0; row < contrasts; row++ )
     {
@@ -86,9 +108,9 @@ inline double LogDensity( const double* intensities, const GaussianMixtureModel&
   return model.m_LogScales[ gaussian ] - 0.5 * squaredDistance;
 }
 
-// Adds a voxel to the running sum, with statistics pointing at the group ( Gaussian or class ) it's added to
+// Adds a voxel to the statistics of the group ( Gaussian or class ) it's added to
 template< int TContrasts >
-inline void AccumulateStatistics( double* statistics, double weight, const double* intensities, std::size_t numberOfContrasts )
+void AccumulateStatistics( double* statistics, double weight, const double* intensities, std::size_t numberOfContrasts )
 {
   const int  contrasts = TContrasts ? TContrasts : static_cast< int >( numberOfContrasts );
   int  position = 0;
@@ -106,118 +128,86 @@ inline void AccumulateStatistics( double* statistics, double weight, const doubl
     }
 }
 
-// Runs body( block, first, last, blockStatistics ) in parallel with a statistics array per block, summed in block order
-// so that the rounding doesn't depend on the number of threads
-template< typename TBody >
-std::vector< double > SumStatisticsOverBlocks( std::size_t numberOfVoxels, std::size_t numberOfValues, TBody&& body )
-{
-  const std::size_t  numberOfBlocks = ( numberOfVoxels + blockSize - 1 ) / blockSize;
-  std::vector< double >  blockStatistics( numberOfBlocks * numberOfValues, 0.0 );
-  ParallelForBlocks( numberOfVoxels, blockSize,
-    [ & ]( std::size_t block, std::size_t first, std::size_t last )
-      {
-      body( block, first, last, blockStatistics.data() + block * numberOfValues );
-      } );
-
-  std::vector< double >  statistics( numberOfValues, 0.0 );
-  for ( std::size_t block = 0; block < numberOfBlocks; block++ )
-    {
-    for ( std::size_t value = 0; value < numberOfValues; value++ )
-      {
-      statistics[ value ] += blockStatistics[ block * numberOfValues + value ];
-      }
-    }
-  return statistics;
-}
-
 } // end namespace detail
 
 // E-step. Computes the posterior of each Gaussian at each voxel, and returns the minus log-likelihood along with the
-// sufficient statistics of each Gaussian ( Gaussians x statistics ). If posteriors isn't null it's filled with the
-// posteriors, one for each Gaussian of each entry of the priors. A class with a zero prior in a voxel has a zero
-// posterior there, so none of its Gaussians need to be evaluated: that's most of them.
+// sufficient statistics of each Gaussian ( Gaussians x statistics ). The posteriors are kept in posteriors unless it's
+// null. A class with a zero prior in a voxel has a zero posterior there, so none of its Gaussians need to be evaluated:
+// that's most of them.
 inline std::pair< double, std::vector< double > >
-ComputePosteriors( const double* data, const SparsePriors& priors, const GaussianMixtureModel& model, const std::uint32_t* posteriorOffsets, float* posteriors )
+ComputePosteriors( const double* data, const SparsePriors& priors, const GaussianMixtureModel& model, SparsePosteriors* posteriors )
 {
   const std::size_t  numberOfVoxels = priors.GetNumberOfVoxels();
   const std::size_t  numberOfContrasts = model.m_NumberOfContrasts;
-  const std::size_t  numberOfGaussians = model.m_ClassOffsets.back();
+  const std::size_t  numberOfGaussians = model.GetNumberOfGaussians();
   const std::size_t  numberOfStatistics = GetNumberOfStatistics( numberOfContrasts );
   const std::size_t  numberOfValues = numberOfGaussians * numberOfStatistics + 1;
+
+  // The layout of the posteriors only depends on the priors and the number of Gaussians per class
+  if ( posteriors && posteriors->m_ClassOffsets != model.m_ClassOffsets )
+    {
+    posteriors->m_ClassOffsets = model.m_ClassOffsets;
+    posteriors->m_Offsets.assign( numberOfVoxels + 1, 0 );
+    for ( std::size_t voxel = 0; voxel < numberOfVoxels; voxel++ )
+      {
+      std::uint32_t  count = 0;
+      for ( std::uint32_t entry = priors.m_Offsets[ voxel ]; entry < priors.m_Offsets[ voxel + 1 ]; entry++ )
+        {
+        const std::size_t  classNumber = priors.m_Classes[ entry ];
+        count += static_cast< std::uint32_t >( model.m_ClassOffsets[ classNumber + 1 ] - model.m_ClassOffsets[ classNumber ] );
+        }
+      posteriors->m_Offsets[ voxel + 1 ] = posteriors->m_Offsets[ voxel ] + count;
+      }
+    posteriors->m_Values.resize( posteriors->m_Offsets.back() );
+    }
 
   std::vector< double >  statistics;
   detail::DispatchOnContrasts( numberOfContrasts,
     [ & ]( auto contrastsConstant )
       {
-      using Contrasts = decltype( contrastsConstant );
-      statistics = detail::SumStatisticsOverBlocks( numberOfVoxels, numberOfValues,
-        [ & ]( std::size_t, std::size_t first, std::size_t last, double* blockStatistics )
+      constexpr int  contrasts = decltype( contrastsConstant )::value;
+      statistics = ParallelSum( numberOfVoxels, detail::blockSize, numberOfValues,
+        [ & ]( std::size_t first, std::size_t last, std::span< double > blockStatistics )
           {
-          // Exponentials go through one loop for the whole block for them to be vectorized, which needs the Gaussians of
-          // a voxel's classes laid out first
-          const std::size_t  numberOfVoxelsInBlock = last - first;
-          std::size_t  numberOfDensities = 0;
-          for ( std::uint32_t entry = priors.m_Offsets[ first ]; entry < priors.m_Offsets[ last ]; entry++ )
-            {
-            const std::size_t  classNumber = priors.m_Classes[ entry ];
-            numberOfDensities += model.m_ClassOffsets[ classNumber + 1 ] - model.m_ClassOffsets[ classNumber ];
-            }
-          std::vector< double >  densities( numberOfDensities );
-          std::vector< std::uint16_t >  gaussians( numberOfDensities );
-          std::vector< std::uint32_t >  voxelEnds( numberOfVoxelsInBlock );
-
-          std::size_t  position = 0;
+          ThreadBuffer< double >  densities( numberOfGaussians );
+          double  logLikelihood = 0.0;
           for ( std::size_t voxel = first; voxel < last; voxel++ )
             {
             const double*  intensities = data + voxel * numberOfContrasts;
+            std::size_t  numberOfDensities = 0;
+            double  normalizer = std::numeric_limits< double >::epsilon();
             for ( std::uint32_t entry = priors.m_Offsets[ voxel ]; entry < priors.m_Offsets[ voxel + 1 ]; entry++ )
               {
               const std::size_t  classNumber = priors.m_Classes[ entry ];
               for ( std::size_t gaussian = model.m_ClassOffsets[ classNumber ]; gaussian < model.m_ClassOffsets[ classNumber + 1 ]; gaussian++ )
                 {
-                densities[ position ] = detail::LogDensity< Contrasts::value >( intensities, model, gaussian, numberOfContrasts );
-                gaussians[ position++ ] = static_cast< std::uint16_t >( gaussian );
+                const double  density = std::exp( detail::LogDensity< contrasts >( intensities, model, gaussian ) ) * priors.m_Values[ entry ];
+                densities[ numberOfDensities++ ] = density;
+                normalizer += density;
                 }
               }
-            voxelEnds[ voxel - first ] = static_cast< std::uint32_t >( position );
-            }
-          for ( std::size_t i = 0; i < numberOfDensities; i++ )
-            {
-            densities[ i ] = FastExp( densities[ i ] );
-            }
+            logLikelihood += std::log( normalizer );
 
-          position = 0;
-          double  blockLogLikelihood = 0.0;
-          for ( std::size_t voxel = first; voxel < last; voxel++ )
-            {
-            const double*  intensities = data + voxel * numberOfContrasts;
-            const std::size_t  firstOfVoxel = position;
-            double  normalizer = std::numeric_limits< double >::epsilon();
+            const double  inverseNormalizer = 1.0 / normalizer;
+            float*  voxelPosteriors = posteriors ? posteriors->m_Values.data() + posteriors->m_Offsets[ voxel ] : nullptr;
+            std::size_t  position = 0;
             for ( std::uint32_t entry = priors.m_Offsets[ voxel ]; entry < priors.m_Offsets[ voxel + 1 ]; entry++ )
               {
               const std::size_t  classNumber = priors.m_Classes[ entry ];
-              const double  prior = priors.m_Values[ entry ];
-              const std::size_t  numberOfComponents = model.m_ClassOffsets[ classNumber + 1 ] - model.m_ClassOffsets[ classNumber ];
-              for ( std::size_t component = 0; component < numberOfComponents; component++ )
+              for ( std::size_t gaussian = model.m_ClassOffsets[ classNumber ]; gaussian < model.m_ClassOffsets[ classNumber + 1 ]; gaussian++ )
                 {
-                densities[ position ] *= prior;
-                normalizer += densities[ position++ ];
-                }
-              }
-            blockLogLikelihood += FastLog( normalizer );
-
-            const double  inverseNormalizer = 1.0 / normalizer;
-            for ( std::size_t i = firstOfVoxel; i < position; i++ )
-              {
-              const double  posterior = densities[ i ] * inverseNormalizer;
-              detail::AccumulateStatistics< Contrasts::value >( blockStatistics + gaussians[ i ] * numberOfStatistics, posterior, intensities, numberOfContrasts );
-              if ( posteriors )
-                {
-                posteriors[ posteriorOffsets[ voxel ] + i - firstOfVoxel ] = static_cast< float >( posterior );
+                const double  posterior = densities[ position ] * inverseNormalizer;
+                detail::AccumulateStatistics< contrasts >( blockStatistics.data() + gaussian * numberOfStatistics, posterior,
+                                                           intensities, numberOfContrasts );
+                if ( voxelPosteriors )
+                  {
+                  voxelPosteriors[ position ] = static_cast< float >( posterior );
+                  }
+                position++;
                 }
               }
             }
-          blockStatistics[ numberOfValues - 1 ] = blockLogLikelihood;
+          blockStatistics.back() = logLikelihood;
           } );
       } );
 
@@ -234,16 +224,16 @@ inline std::vector< double > ComputeClassStatistics( const double* data, const S
   detail::DispatchOnContrasts( numberOfContrasts,
     [ & ]( auto contrastsConstant )
       {
-      using Contrasts = decltype( contrastsConstant );
-      statistics = detail::SumStatisticsOverBlocks( priors.GetNumberOfVoxels(), numberOfClasses * numberOfStatistics,
-        [ & ]( std::size_t, std::size_t first, std::size_t last, double* blockStatistics )
+      constexpr int  contrasts = decltype( contrastsConstant )::value;
+      statistics = ParallelSum( priors.GetNumberOfVoxels(), detail::blockSize, numberOfClasses * numberOfStatistics,
+        [ & ]( std::size_t first, std::size_t last, std::span< double > blockStatistics )
           {
           for ( std::size_t voxel = first; voxel < last; voxel++ )
             {
             for ( std::uint32_t entry = priors.m_Offsets[ voxel ]; entry < priors.m_Offsets[ voxel + 1 ]; entry++ )
               {
-              detail::AccumulateStatistics< Contrasts::value >( blockStatistics + priors.m_Classes[ entry ] * numberOfStatistics,
-                                                          priors.m_Values[ entry ], data + voxel * numberOfContrasts, numberOfContrasts );
+              detail::AccumulateStatistics< contrasts >( blockStatistics.data() + priors.m_Classes[ entry ] * numberOfStatistics,
+                                                         priors.m_Values[ entry ], data + voxel * numberOfContrasts, numberOfContrasts );
               }
             }
           } );
@@ -255,39 +245,23 @@ inline std::vector< double > ComputeClassStatistics( const double* data, const S
 inline void ComputeClassLikelihoods( const double* data, std::size_t numberOfVoxels, const GaussianMixtureModel& model, float* likelihoods )
 {
   const std::size_t  numberOfContrasts = model.m_NumberOfContrasts;
-  const std::size_t  numberOfClasses = model.m_ClassOffsets.size() - 1;
+  const std::size_t  numberOfClasses = model.GetNumberOfClasses();
   detail::DispatchOnContrasts( numberOfContrasts,
     [ & ]( auto contrastsConstant )
       {
-      using Contrasts = decltype( contrastsConstant );
+      constexpr int  contrasts = decltype( contrastsConstant )::value;
       ParallelForBlocks( numberOfVoxels, detail::blockSize,
-        [ & ]( std::size_t, std::size_t first, std::size_t last )
+        [ & ]( std::size_t first, std::size_t last )
           {
-          const std::size_t  numberOfGaussians = model.m_ClassOffsets.back();
-          std::vector< double >  densities( ( last - first ) * numberOfGaussians );
-          std::size_t  position = 0;
           for ( std::size_t voxel = first; voxel < last; voxel++ )
             {
             const double*  intensities = data + voxel * numberOfContrasts;
-            for ( std::size_t gaussian = 0; gaussian < numberOfGaussians; gaussian++ )
-              {
-              densities[ position++ ] = detail::LogDensity< Contrasts::value >( intensities, model, gaussian, numberOfContrasts );
-              }
-            }
-          for ( std::size_t i = 0; i < densities.size(); i++ )
-            {
-            densities[ i ] = FastExp( densities[ i ] );
-            }
-
-          position = 0;
-          for ( std::size_t voxel = first; voxel < last; voxel++ )
-            {
             for ( std::size_t classNumber = 0; classNumber < numberOfClasses; classNumber++ )
               {
               double  likelihood = 0.0;
               for ( std::size_t gaussian = model.m_ClassOffsets[ classNumber ]; gaussian < model.m_ClassOffsets[ classNumber + 1 ]; gaussian++ )
                 {
-                likelihood += densities[ position++ ];
+                likelihood += std::exp( detail::LogDensity< contrasts >( intensities, model, gaussian ) );
                 }
               likelihoods[ voxel * numberOfClasses + classNumber ] = static_cast< float >( likelihood );
               }
@@ -296,6 +270,66 @@ inline void ComputeClassLikelihoods( const double* data, std::size_t numberOfVox
       } );
 }
 
-} // end namespace kvl
+// For the bias field fit, from the posteriors of the last E-step: per voxel, the sums over Gaussians of the posterior
+// times pairWeights ( Gaussians x contrast pairs ), followed by the right-hand sides of the contrasts. weightedMeans is
+// Gaussians x contrasts, and the pairs are those of firstContrasts and secondContrasts.
+inline void ComputeBiasFieldTerms( const SparsePriors& priors, const SparsePosteriors& posteriors, const double* images,
+                                   std::size_t numberOfContrasts, const double* pairWeights, const double* weightedMeans,
+                                   std::span< const int > firstContrasts, std::span< const int > secondContrasts, float* terms )
+{
+  detail::DispatchOnContrasts( numberOfContrasts,
+    [ & ]( auto contrastsConstant )
+      {
+      constexpr int  specializedContrasts = decltype( contrastsConstant )::value;
+      const std::size_t  contrasts = specializedContrasts ? specializedContrasts : numberOfContrasts;
+      const std::size_t  pairs = specializedContrasts ? specializedContrasts * ( specializedContrasts + 1 ) / 2 : firstContrasts.size();
+      ParallelForBlocks( priors.GetNumberOfVoxels(), detail::blockSize,
+        [ & ]( std::size_t first, std::size_t last )
+          {
+          ThreadBuffer< double >  weights( pairs );
+          ThreadBuffer< double >  rightHandSides( contrasts );
+          for ( std::size_t voxel = first; voxel < last; voxel++ )
+            {
+            std::ranges::fill( weights, 0.0 );
+            std::ranges::fill( rightHandSides, 0.0 );
+            std::uint32_t  position = posteriors.m_Offsets[ voxel ];
+            for ( std::uint32_t entry = priors.m_Offsets[ voxel ]; entry < priors.m_Offsets[ voxel + 1 ]; entry++ )
+              {
+              const std::size_t  classNumber = priors.m_Classes[ entry ];
+              for ( std::size_t gaussian = posteriors.m_ClassOffsets[ classNumber ]; gaussian < posteriors.m_ClassOffsets[ classNumber + 1 ]; gaussian++ )
+                {
+                const double  posterior = posteriors.m_Values[ position++ ];
+                for ( std::size_t pair = 0; pair < pairs; pair++ )
+                  {
+                  weights[ pair ] += posterior * pairWeights[ gaussian * pairs + pair ];
+                  }
+                for ( std::size_t contrast = 0; contrast < contrasts; contrast++ )
+                  {
+                  rightHandSides[ contrast ] -= posterior * weightedMeans[ gaussian * contrasts + contrast ];
+                  }
+                }
+              }
 
-#endif
+            const double*  intensities = images + voxel * contrasts;
+            float*  row = terms + voxel * ( pairs + contrasts );
+            for ( std::size_t pair = 0; pair < pairs; pair++ )
+              {
+              const int  first = firstContrasts[ pair ];
+              const int  second = secondContrasts[ pair ];
+              rightHandSides[ first ] += weights[ pair ] * intensities[ second ];
+              if ( first != second )
+                {
+                rightHandSides[ second ] += weights[ pair ] * intensities[ first ];
+                }
+              row[ pair ] = static_cast< float >( weights[ pair ] );
+              }
+            for ( std::size_t contrast = 0; contrast < contrasts; contrast++ )
+              {
+              row[ pairs + contrast ] = static_cast< float >( rightHandSides[ contrast ] );
+              }
+            }
+          } );
+      } );
+}
+
+} // end namespace kvl

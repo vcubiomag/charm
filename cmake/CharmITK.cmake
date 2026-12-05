@@ -17,7 +17,6 @@ set(CHARM_ITK_MODULES
   ITKIONIFTI
   ITKImageGrid
   ITKImageIntensity
-  ITKMesh
   ITKMetricsv4
   ITKOptimizersv4
   ITKRegistrationMethodsv4

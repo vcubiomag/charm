@@ -11,12 +11,8 @@
 #include "pyKvlMesh.h"
 #include "pyKvlMixture.h"
 #include "pyKvlOptimizer.h"
-#include "pyKvlTransform.h"
 #include "pyKvlRegistration.h"
-
-void setGlobalDefaultNumberOfThreads(int maximumNumberOfThreads){
-    itk::MultiThreaderBase::SetGlobalDefaultNumberOfThreads( maximumNumberOfThreads );
-}
+#include "pyKvlTransform.h"
 
 NB_MODULE(gemsbindings, m) {
     // nanobind aborts the process on exception types that no translator recognizes.
@@ -30,7 +26,7 @@ NB_MODULE(gemsbindings, m) {
 
     // Property getters default to reference_internal, which ndarray refuses when it already owns its data.
     nb::class_<KvlTransform>(m, "KvlTransform")
-            .def(nb::init<const nb::ndarray<const double, nb::shape<4, 4>, nb::f_contig> &>())
+            .def(nb::init<const nb::ndarray<const double, nb::shape<4, 4>> &>())
             .def_prop_ro("as_numpy_array", &KvlTransform::AsNumpyArray, nb::rv_policy::automatic)
             ;
 
@@ -47,6 +43,9 @@ NB_MODULE(gemsbindings, m) {
 
     nb::class_<kvl::VoxelSelection>(m, "KvlVoxelSelection")
             .def("__init__", [](kvl::VoxelSelection *self, const std::vector<long> &shape, const nb::ndarray<const std::int64_t, nb::ndim<1>, nb::c_contig> &voxels) {
+                if (shape.size() != 3) {
+                    throw std::invalid_argument("the shape must have 3 dimensions");
+                }
                 new (self) kvl::VoxelSelection({shape[0], shape[1], shape[2]}, voxels.data(), voxels.shape(0));
             }, nb::arg("shape"), nb::arg("voxels"))
             ;
@@ -76,13 +75,13 @@ NB_MODULE(gemsbindings, m) {
             .def("segment", &KvlMesh::Segment, nb::arg("voxel_selection"), nb::arg("data").noconvert(), nb::arg("means"), nb::arg("inverse_choleskys"),
                  nb::arg("log_scales"), nb::arg("number_of_gaussians_per_class"), nb::arg("class_fractions"), nb::arg("structure_factors"), nb::arg("labels"))
             // Writes the boundary nodes it adds back into the caller's mask, so it can't work on a converted copy
-            .def("get_submesh", &KvlMesh::GetSubmesh, nb::arg("mask").noconvert(), nb::rv_policy::take_ownership)
+            .def("get_submesh", &KvlMesh::GetSubmesh, nb::arg("mask").noconvert())
             ;
 
     nb::class_<KvlMeshCollection>(m, "KvlMeshCollection")
             .def(nb::init<>())
             .def_prop_rw("k", &KvlMeshCollection::GetK, &KvlMeshCollection::SetK)
-            .def_prop_ro("reference_mesh", &KvlMeshCollection::GetReferenceMesh, nb::rv_policy::take_ownership)
+            .def_prop_ro("reference_mesh", &KvlMeshCollection::GetReferenceMesh)
             .def("assign", &KvlMeshCollection::Assign, nb::arg("positions"), nb::arg("tetrahedra"), nb::arg("alphas"), nb::arg("can_move"), nb::arg("k"))
             .def("contents", &KvlMeshCollection::Contents)
             .def("transform", &KvlMeshCollection::Transform)
@@ -95,7 +94,7 @@ NB_MODULE(gemsbindings, m) {
                 const KvlTransform *,
                 const LikelihoodMatrix &,
                 const nb::object &,
-                const Matrix &>(),
+                const RowMatrix &>(),
                 nb::arg("type_name"),
                 nb::arg("images"),
                 nb::arg("boundary_condition"),
@@ -104,11 +103,11 @@ NB_MODULE(gemsbindings, m) {
                 nb::arg("voxel_selection").none() = nb::none(),
                 nb::arg("target_points").none() = nb::none())
             .def("evaluate_mesh_position", &KvlCostAndGradientCalculator::EvaluateMeshPosition)
-            .def("evaluate_mesh_cost", &KvlCostAndGradientCalculator::EvaluateMeshCost)
             ;
 
     nb::class_<KvlOptimizer>(m, "KvlOptimizer")
-            .def(nb::init<const std::string &, const KvlMesh &, const KvlCostAndGradientCalculator &, const std::map<std::string, double> &>())
+            .def(nb::init<const KvlMesh &, const KvlCostAndGradientCalculator &, const std::map<std::string, double> &>(),
+                 nb::arg("mesh"), nb::arg("calculator"), nb::arg("options"))
             .def("step_optimizer", &KvlOptimizer::StepOptimizer)
             .def("update_calculator", &KvlOptimizer::UpdateCalculator)
             .def("update_mesh", &KvlOptimizer::UpdateMesh)
@@ -151,6 +150,7 @@ NB_MODULE(gemsbindings, m) {
             .def("get_transformation_matrix", &AffineRegistration::GetFinalTransformation)
             ;
 
-    m.def("set_number_of_threads", &setGlobalDefaultNumberOfThreads, "Sets the maximum number of threads for ITK.");
+    m.def("set_number_of_threads", [](int numberOfThreads) { itk::MultiThreaderBase::SetGlobalDefaultNumberOfThreads(numberOfThreads); },
+          "Sets the maximum number of threads for ITK.");
     m.def("get_number_of_threads", []() { return itk::MultiThreaderBase::GetGlobalDefaultNumberOfThreads(); });
 }

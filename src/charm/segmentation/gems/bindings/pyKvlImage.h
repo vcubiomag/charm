@@ -1,5 +1,4 @@
-#ifndef GEMS_KVLIMAGE_H
-#define GEMS_KVLIMAGE_H
+#pragma once
 
 #include <array>
 #include <string>
@@ -31,5 +30,3 @@ private:
     template <typename T>
     static NumpyArray<T> image_to_numpy(ImagePointer image);
 };
-
-#endif //GEMS_KVLIMAGE_H

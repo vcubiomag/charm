@@ -70,7 +70,6 @@ class ProbabilisticAtlas:
         )
 
         parameters = {
-            "Verbose": False,
             "MaximalDeformationStopCriterion": 0.001,  # in voxels
             "LineSearchMaximalDeformationIntervalStopCriterion": 0.001,
             "MaximumNumberOfIterations": 20,
@@ -92,7 +91,7 @@ class ProbabilisticAtlas:
                 submesh = mesh.get_submesh(mask)
                 self._masks.append(mask)
                 self._submeshes.append(submesh)
-                self._optimizers.append(gems.KvlOptimizer("L-BFGS", submesh, calculator, parameters))
+                self._optimizers.append(gems.KvlOptimizer(submesh, calculator, parameters))
             self._previous_deformation_mesh = mesh
         else:
             # Keep the warm optimizers and only swap in the current calculator

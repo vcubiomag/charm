@@ -72,11 +72,9 @@ def warp_mesh(source_file_name, source_deformation, target_file_name):
     )
     stop_criterion = 0.005
     optimizer = KvlOptimizer(
-        "L-BFGS",
         target_mesh,
         calculator,
         {
-            "Verbose": 0.0,
             "MaximalDeformationStopCriterion": stop_criterion,
             "LineSearchMaximalDeformationIntervalStopCriterion": stop_criterion,
             "BFGS-MaximumMemoryLength": 12,

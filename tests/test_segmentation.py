@@ -154,8 +154,7 @@ def test_mesh_properties(cube_atlas: Path) -> None:
     mesh.points = points
     np.testing.assert_array_equal(collection.reference_mesh.points, points)
 
-    # CHARM's background masking assigns nested lists.
-    mesh.alphas = [[0.0, 1.0]] * points.shape[0]
+    mesh.alphas = np.tile([0.0, 1.0], (points.shape[0], 1))
     np.testing.assert_array_equal(mesh.alphas, np.tile([0.0, 1.0], (points.shape[0], 1)))
 
     size = np.array([40, 40, 40])
@@ -216,7 +215,7 @@ def test_rasterizer_interpolates_linearly_and_covers_every_voxel_once(cube_atlas
     voxels = np.stack(np.meshgrid(*[np.arange(n) for n in size], indexing="ij"), axis=-1)
     np.testing.assert_allclose(drawn[interior], voxels[interior], atol=1e-9)
 
-    mesh.alphas = [[0.0, 1.0]] * points.shape[0]
+    mesh.alphas = np.tile([0.0, 1.0], (points.shape[0], 1))
     assert mesh.rasterize(size, 1)[interior].min() == 65535
 
 
@@ -230,7 +229,7 @@ def test_cost_visits_every_voxel_exactly_once(cube_atlas: Path) -> None:
     # Move the mesh to where voxels aren't exactly on its faces, and to where they are for the two extremes
     for offset in (0.0, 0.5, 0.123456):
         mesh.points = points * 0.97 + offset
-        mesh.alphas = [[1.0]] * points.shape[0]
+        mesh.alphas = np.ones((points.shape[0], 1))
         voxels = np.arange(np.prod(size), dtype=np.int64)
 
         # A likelihood of e makes every visit to a voxel add exactly -1 to the cost
@@ -244,7 +243,7 @@ def test_cost_visits_every_voxel_exactly_once(cube_atlas: Path) -> None:
         )
         visits = -calculator.evaluate_mesh_position(mesh)[0]
 
-        mesh.alphas = [[0.0, 1.0]] * points.shape[0]
+        mesh.alphas = np.tile([0.0, 1.0], (points.shape[0], 1))
         covered = np.count_nonzero(mesh.rasterize(size, 1))
         assert visits == pytest.approx(covered, abs=1e-1)
 
@@ -282,7 +281,6 @@ def test_results_do_not_depend_on_the_number_of_threads(cube_atlas: Path, noisy_
             mesh = collection.reference_mesh
             calculator = gems.KvlCostAndGradientCalculator("MutualInformation", [image], "Sliding")
             optimizer = gems.KvlOptimizer(
-                "L-BFGS",
                 mesh,
                 calculator,
                 {
@@ -313,7 +311,6 @@ def test_optimizer_converges_on_a_nonlinear_problem(cube_atlas: Path) -> None:
     target = points + 1.5 * np.sin(points * np.pi / 39.0)[:, ::-1] * inside
     calculator = gems.KvlCostAndGradientCalculator("PointSet", [], "Sliding", target_points=target + 1e-9)
     optimizer = gems.KvlOptimizer(
-        "L-BFGS",
         mesh,
         calculator,
         {
@@ -342,13 +339,29 @@ def test_folded_mesh_gets_the_sentinel_cost(cube_atlas: Path, cube_image: str) -
     collection.k = 0.1
     mesh = collection.reference_mesh
     calculator = gems.KvlCostAndGradientCalculator("MutualInformation", [gems.KvlImage(cube_image)], "Affine")
-    assert calculator.evaluate_mesh_cost(mesh) == calculator.evaluate_mesh_position(mesh)[0]
+    assert calculator.evaluate_mesh_position(mesh)[0] < np.finfo(np.float64).max
 
     # Mirroring the mesh turns all of its tetrahedra inside out
     mesh.points = mesh.points * [-1.0, 1.0, 1.0]
     cost, gradient = calculator.evaluate_mesh_position(mesh)
     assert cost == np.finfo(np.float64).max
     assert not gradient.any()
+
+
+def test_mirrored_atlas_has_the_same_deformation_prior(cube_atlas: Path) -> None:
+    costs = []
+    for mirror in (1.0, -1.0):
+        collection = read_mesh_collection(cube_atlas / "atlas.h5")
+        collection.k = 0.1
+        collection.transform(gems.KvlTransform(np.diag([mirror, 1.0, 1.0, 1.0])))
+        mesh = collection.reference_mesh
+        mesh.points = mesh.points * 1.01
+        # Targets at the nodes leave only the prior in the cost
+        calculator = gems.KvlCostAndGradientCalculator("PointSet", [], "Sliding", target_points=mesh.points)
+        costs.append(calculator.evaluate_mesh_position(mesh)[0])
+
+    assert 0 < costs[0] < np.finfo(np.float64).max
+    assert costs[1] == pytest.approx(costs[0])
 
 
 def test_gmm_matches_the_textbook_formulas(cube_atlas: Path) -> None:
@@ -433,7 +446,7 @@ def test_bias_field_fit_recovers_a_known_field(cube_atlas: Path) -> None:
     mesh = collection.reference_mesh
     shape = (40, 40, 40)
     # With a single class that has all of the prior, the posteriors are all one and the fit a plain least squares
-    mesh.alphas = [[1.0]] * mesh.points.shape[0]
+    mesh.alphas = np.ones((mesh.points.shape[0], 1))
     priors, voxels = sparse_priors(mesh, shape)
 
     field = BiasField(shape, np.array([40.0, 40.0, 40.0]))

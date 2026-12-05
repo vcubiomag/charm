@@ -1,10 +1,11 @@
-#ifndef __kvlMutualInformationCostAndGradientCalculator_h
-#define __kvlMutualInformationCostAndGradientCalculator_h
+#pragma once
 
+#include <cstdint>
+#include <span>
 #include <vector>
 
-#include "itkImage.h"
 #include "kvlAtlasMeshPositionCostAndGradientCalculator.h"
+#include "kvlVoxelSelection.h"
 
 namespace kvl
 {
@@ -24,35 +25,18 @@ namespace kvl
  */
 class MutualInformationCostAndGradientCalculator: public AtlasMeshPositionCostAndGradientCalculator
 {
-public :
-  using Self = MutualInformationCostAndGradientCalculator;
-  using Superclass = AtlasMeshPositionCostAndGradientCalculator;
-  using Pointer = itk::SmartPointer< Self >;
-  using ConstPointer = itk::SmartPointer< const Self >;
+public:
+  // intensities is an F-ordered image
+  MutualInformationCostAndGradientCalculator( BoundaryCondition boundaryCondition, std::span< const float > intensities,
+                                              const ImageSize& size );
 
-  itkNewMacro( Self );
-  itkOverrideGetNameOfClassMacro(MutualInformationCostAndGradientCalculator);
-
-  using ImageType = itk::Image< float, 3 >;
-
-  void SetImage( const ImageType* image );
-
-  void Rasterize( const AtlasMesh* mesh ) override;
+  double Evaluate( const AtlasMesh& mesh, std::span< const double > positions, std::span< double > gradient ) override;
 
 protected:
-  MutualInformationCostAndGradientCalculator() = default;
-  ~MutualInformationCostAndGradientCalculator() override = default;
-
-  void AddDataContribution( std::size_t tetrahedron,
-                            const AtlasMesh::PointType& p0,
-                            const AtlasMesh::PointType& p1,
-                            const AtlasMesh::PointType& p2,
-                            const AtlasMesh::PointType& p3,
+  void AddDataContribution( const TetrahedronAlphas& alphas, std::size_t tetrahedron, const Vertices& vertices,
                             TetrahedronContribution& contribution ) const override;
 
 private:
-  ITK_DISALLOW_COPY_AND_MOVE(MutualInformationCostAndGradientCalculator);
-
   static constexpr int  m_NumberOfBins = 64;
 
   // The voxels with intensities inside of the robust range, which the flat arrays below are indexed by
@@ -61,10 +45,7 @@ private:
 
   std::vector< float >  m_Priors;
   std::vector< double >  m_ConditionalIntensityDistributions;
-  std::size_t  m_NumberOfClasses = 0;
   double  m_NumberOfVoxels = 0.0;
 };
 
 } // end namespace kvl
-
-#endif

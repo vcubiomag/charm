@@ -1,14 +1,13 @@
-#ifndef __kvlAtlasMeshDrawer_h
-#define __kvlAtlasMeshDrawer_h
+#pragma once
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
+#include <span>
 #include <vector>
 
+#include "kvlAtlasMesh.h"
 #include "kvlParallel.h"
 #include "kvlTetrahedronRasterizer.h"
-#include "kvlTetrahedronTable.h"
 
 namespace kvl
 {
@@ -21,19 +20,19 @@ struct DrawnChannel
   std::array< TValue, 4 >  m_Values;
 };
 
-// Interpolates values given at the mesh nodes over all voxels the mesh covers. For each tetrahedron,
-// getChannels( t, channels ) fills in the channels to draw, and write( channel, voxel, count, value, step ) gets one
+// Interpolates values given at the mesh nodes over all voxels the mesh covers at positions. For each tetrahedron of the
+// table, getChannels( t, channels ) fills in the channels to draw, and write( channel, voxel, count, value, step ) gets one
 // row of one channel, with voxel the F-order offset of the first voxel and value + i * step the value of voxel + i.
 template< typename TValue, typename TGetChannels, typename TWrite >
-void DrawMesh( const AtlasMesh* mesh, const ImageSize& size, TGetChannels&& getChannels, TWrite&& write )
+void DrawMesh( const AtlasMesh& mesh, std::span< const double > positions, const ImageSize& size, TGetChannels&& getChannels,
+               TWrite&& write )
 {
-  const auto  table = TetrahedronTable::Get( mesh );
-  const auto&  points = mesh->GetPoints()->CastToSTLConstContainer();
+  const TetrahedronTable&  table = mesh.GetTable();
   const std::ptrdiff_t  sliceSize = size[ 0 ] * size[ 1 ];
-  ParallelForBlocks( table->Size(), 1024,
-    [ & ]( std::size_t, std::size_t first, std::size_t last )
+  ParallelForBlocks( table.Size(), 1024,
+    [ & ]( std::size_t first, std::size_t last )
       {
-      std::vector< DrawnChannel< TValue > >  channels;
+      ThreadBuffer< DrawnChannel< TValue > >  channels;
       for ( std::size_t t = first; t < last; t++ )
         {
         channels.clear();
@@ -43,9 +42,9 @@ void DrawMesh( const AtlasMesh* mesh, const ImageSize& size, TGetChannels&& getC
           continue;
           }
 
-        const auto&  vertices = table->m_Vertices[ t ];
-        const TetrahedronRasterizer  rasterizer( points[ vertices[ 0 ] ], points[ vertices[ 1 ] ],
-                                                 points[ vertices[ 2 ] ], points[ vertices[ 3 ] ], size );
+        const Tetrahedron&  vertices = table.m_Vertices[ t ];
+        const TetrahedronRasterizer  rasterizer( NodeAt( positions, vertices[ 0 ] ), NodeAt( positions, vertices[ 1 ] ),
+                                                 NodeAt( positions, vertices[ 2 ] ), NodeAt( positions, vertices[ 3 ] ), size );
         rasterizer.ForEachRow( size,
           [ & ]( std::ptrdiff_t x, std::ptrdiff_t y, std::ptrdiff_t z, std::ptrdiff_t count, const double* pi, const double* piStep )
             {
@@ -66,21 +65,20 @@ void DrawMesh( const AtlasMesh* mesh, const ImageSize& size, TGetChannels&& getC
       } );
 }
 
+// Draws the alpha of every class that is non-zero around a tetrahedron, with the class number as the channel
 template< typename TWrite >
-void DrawAlphas( const AtlasMesh* mesh, const ImageSize& size, TWrite&& write )
+void DrawAlphas( const AtlasMesh& mesh, std::span< const double > positions, const ImageSize& size, TWrite&& write )
 {
-  const auto  alphas = TetrahedronAlphas::Get( mesh );
-  DrawMesh< float >( mesh, size,
+  const TetrahedronAlphas&  alphas = mesh.GetTetrahedronAlphas();
+  DrawMesh< float >( mesh, positions, size,
     [ & ]( std::size_t t, auto& channels )
       {
-      for ( std::uint32_t a = alphas->m_Offsets[ t ]; a < alphas->m_Offsets[ t + 1 ]; a++ )
+      for ( std::uint32_t a = alphas.m_Offsets[ t ]; a < alphas.m_Offsets[ t + 1 ]; a++ )
         {
-        channels.push_back( { alphas->m_Classes[ a ], alphas->m_Alphas[ a ] } );
+        channels.push_back( { alphas.m_Classes[ a ], alphas.m_Alphas[ a ] } );
         }
       },
     std::forward< TWrite >( write ) );
 }
 
 } // end namespace kvl
-
-#endif

@@ -1,15 +1,13 @@
-#ifndef GEMS_PYKVLCALCULATOR_H
-#define GEMS_PYKVLCALCULATOR_H
+#pragma once
 
-#include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
-#include "kvlAtlasMeshPositionCostAndGradientCalculator.h"
 #include "kvlAtlasMeshToIntensityImageCostAndGradientCalculator.h"
-#include "kvlMutualInformationCostAndGradientCalculator.h"
 #include "kvlAtlasMeshToPointSetCostAndGradientCalculator.h"
+#include "kvlMutualInformationCostAndGradientCalculator.h"
 #include "pyKvlImage.h"
 #include "pyKvlMesh.h"
 
@@ -21,62 +19,56 @@ class KvlCostAndGradientCalculator {
     nb::object voxelSelection;
 
 public:
-    kvl::AtlasMeshPositionCostAndGradientCalculator::Pointer calculator;
+    std::shared_ptr<kvl::AtlasMeshPositionCostAndGradientCalculator> calculator;
 
-    KvlCostAndGradientCalculator(const std::string &typeName,
-                                 const std::vector<KvlImage *> &images,
-                                 const std::string &boundaryCondition,
-                                 const KvlTransform *transform,
-                                 const LikelihoodMatrix &likelihoods,
-                                 const nb::object &voxelSelection,
-                                 const Matrix &targetPoints
-    ) : likelihoods(likelihoods), voxelSelection(voxelSelection) {
-        if (typeName == "AtlasMeshToIntensityImage") {
-            if (!likelihoods.is_valid() || voxelSelection.is_none()) {
-                throw std::invalid_argument("AtlasMeshToIntensityImage requires likelihoods and voxelSelection.");
-            }
-            auto myCalculator = kvl::AtlasMeshToIntensityImageCostAndGradientCalculator::New();
-            myCalculator->SetLikelihoods(likelihoods.data(), likelihoods.shape(1), nb::cast<const kvl::VoxelSelection *>(voxelSelection));
-            calculator = myCalculator;
-        } else if (typeName == "MutualInformation") {
-            auto myCalculator = kvl::MutualInformationCostAndGradientCalculator::New();
-            myCalculator->SetImage(images[0]->m_image);
-            calculator = myCalculator;
-        } else if (typeName == "PointSet") {
-            if (!targetPoints.is_valid()) {
-                throw std::invalid_argument("PointSet requires targetPoints.");
-            }
-            auto myCalculator = kvl::AtlasMeshToPointSetCostAndGradientCalculator::New();
-            myCalculator->SetTargetPoints(PointsFromNumpy(targetPoints));
-            calculator = myCalculator;
+    KvlCostAndGradientCalculator(const std::string &typeName, const std::vector<KvlImage *> &images, const std::string &boundaryCondition,
+                                 const KvlTransform *transform, const LikelihoodMatrix &likelihoods, const nb::object &voxelSelection,
+                                 const RowMatrix &targetPoints)
+        : likelihoods(likelihoods), voxelSelection(voxelSelection) {
+        using BoundaryCondition = kvl::AtlasMeshPositionCostAndGradientCalculator::BoundaryCondition;
+        BoundaryCondition condition;
+        if (boundaryCondition == "Sliding") {
+            condition = BoundaryCondition::Sliding;
+        } else if (boundaryCondition == "Affine") {
+            condition = BoundaryCondition::Affine;
         } else {
-            throw std::invalid_argument("Calculator type not supported.");
+            throw std::invalid_argument("boundary condition " + boundaryCondition + " not supported");
         }
 
-        if (boundaryCondition.rfind('S', 0) == 0) {
-            calculator->SetBoundaryCondition(kvl::AtlasMeshPositionCostAndGradientCalculator::SLIDING);
-            if (transform) {
-                calculator->SetMeshToImageTransform(transform->m_transform);
+        if (typeName == "AtlasMeshToIntensityImage") {
+            if (!likelihoods.is_valid() || voxelSelection.is_none()) {
+                throw std::invalid_argument("AtlasMeshToIntensityImage requires likelihoods and voxel_selection");
             }
-        } else if (boundaryCondition.rfind('A', 0) == 0) {
-            calculator->SetBoundaryCondition(kvl::AtlasMeshPositionCostAndGradientCalculator::AFFINE);
+            calculator = std::make_shared<kvl::AtlasMeshToIntensityImageCostAndGradientCalculator>(
+                condition, std::span(likelihoods.data(), likelihoods.size()), likelihoods.shape(1),
+                nb::cast<const kvl::VoxelSelection &>(voxelSelection));
+        } else if (typeName == "MutualInformation") {
+            if (images.empty()) {
+                throw std::invalid_argument("MutualInformation requires an image");
+            }
+            const ImageType *image = images[0]->m_image;
+            const auto size = image->GetBufferedRegion().GetSize();
+            calculator = std::make_shared<kvl::MutualInformationCostAndGradientCalculator>(
+                condition, std::span(image->GetBufferPointer(), image->GetBufferedRegion().GetNumberOfPixels()),
+                kvl::ImageSize{long(size[0]), long(size[1]), long(size[2])});
+        } else if (typeName == "PointSet") {
+            if (!targetPoints.is_valid()) {
+                throw std::invalid_argument("PointSet requires target_points");
+            }
+            calculator = std::make_shared<kvl::AtlasMeshToPointSetCostAndGradientCalculator>(
+                condition, std::vector<double>(targetPoints.data(), targetPoints.data() + targetPoints.size()));
         } else {
-            throw std::invalid_argument("Boundary condition type not supported.");
+            throw std::invalid_argument("calculator type " + typeName + " not supported");
+        }
+
+        if (transform) {
+            calculator->SetMeshToImageTransform(*transform->m_transform);
         }
     }
 
     std::pair<double, NumpyArray<double>> EvaluateMeshPosition(const KvlMesh &mesh) {
-        calculator->Rasterize(mesh.mesh);
-        const auto &gradient = calculator->GetPositionGradient()->CastToSTLConstContainer();
-        auto *data = allocateZeroedArray<double>(gradient.size() * 3);
-        std::memcpy(data, gradient.data()->GetDataPointer(), gradient.size() * 3 * sizeof(double));
-        return {calculator->GetMinLogLikelihoodTimesPrior(), createNumpyArrayCStyle<double>({gradient.size(), size_t(3)}, data)};
-    }
-
-    double EvaluateMeshCost(const KvlMesh &mesh) {
-        calculator->RasterizeCost(mesh.mesh);
-        return calculator->GetMinLogLikelihoodTimesPrior();
+        auto gradient = MakeArray<double>({mesh.mesh->GetNumberOfNodes(), 3});
+        const double cost = calculator->Evaluate(*mesh.mesh, mesh.mesh->GetPositions(), std::span(gradient.data(), gradient.size()));
+        return {cost, gradient};
     }
 };
-
-#endif //GEMS_PYKVLCALCULATOR_H

@@ -1,35 +1,30 @@
 #include "kvlAtlasMeshToPointSetCostAndGradientCalculator.h"
 
+#include <stdexcept>
+
 namespace kvl
 {
 
-void
+double
 AtlasMeshToPointSetCostAndGradientCalculator
-::PostProcessCostAndGradient( const AtlasMesh* mesh )
+::AddNodeTerms( std::span< const double > positions, std::span< double > gradient ) const
 {
-  if ( !m_TargetPoints )
+  if ( m_Targets.size() != positions.size() )
     {
-    itkExceptionMacro( << "No target point set!" );
+    throw std::invalid_argument( "there must be a target point for each node of the mesh" );
     }
 
-  const auto&  targets = m_TargetPoints->CastToSTLConstContainer();
-  const auto&  points = mesh->GetPoints()->CastToSTLConstContainer();
-  auto&  gradient = this->GetPositionGradient()->CastToSTLContainer();
-  for ( std::size_t node = 0; node < targets.size(); node++ )
+  double  cost = 0.0;
+  for ( std::size_t index = 0; index < m_Targets.size(); index++ )
     {
-    for ( int axis = 0; axis < 3; axis++ )
+    if ( m_Targets[ index ] != 0 )
       {
-      // Zero marks a missing target
-      if ( targets[ node ][ axis ] == 0 )
-        {
-        continue;
-        }
-
-      const double  distance = points[ node ][ axis ] - targets[ node ][ axis ];
-      m_MinLogLikelihoodTimesPrior += 0.5 * distance * distance;
-      gradient[ node ][ axis ] += distance;
+      const double  distance = positions[ index ] - m_Targets[ index ];
+      cost += 0.5 * distance * distance;
+      gradient[ index ] += distance;
       }
     }
+  return cost;
 }
 
 } // end namespace kvl

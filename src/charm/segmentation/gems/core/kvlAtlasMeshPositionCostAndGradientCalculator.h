@@ -1,130 +1,96 @@
-#ifndef __kvlAtlasMeshPositionCostAndGradientCalculator_h
-#define __kvlAtlasMeshPositionCostAndGradientCalculator_h
+#pragma once
 
 #include <array>
-#include <atomic>
-#include <cmath>
-#include <cstdint>
-#include <memory>
+#include <cstddef>
+#include <span>
 #include <utility>
 #include <vector>
 
-#include "itkAffineTransform.h"
 #include "kvlAtlasMesh.h"
-#include "kvlContainerPool.h"
+#include "kvlCacheLineAllocator.h"
 #include "kvlMixtureContribution.h"
-#include "kvlTetrahedronTable.h"
+#include "vnl/vnl_matrix.h"
+#include "vnl/vnl_matrix_fixed.h"
 
 namespace kvl
 {
 
 /**
- * Evaluates a cost that sums over the tetrahedra of a mesh, and its gradient with respect to the node positions.
+ * Evaluates a cost of the node positions of a mesh, and its gradient: the deformation prior of each tetrahedron, plus a
+ * data term that subclasses add.
  *
- * Each tetrahedron's contribution goes to its own slot, and the slots are summed in table order afterwards. This makes
- * the rounding of the results, and so the outcome of the optimizers driven by them, independent of the number of threads
- * and of how the tetrahedra were scheduled over them.
+ * The costs of the tetrahedra are summed in blocks of the table, and their gradients go to slots of their own that are
+ * summed per node in table order. This makes the rounding of the results, and so the outcome of the optimizers driven by
+ * them, independent of the number of threads and of how the tetrahedra were scheduled over them.
  */
-class AtlasMeshPositionCostAndGradientCalculator: public itk::Object
+class AtlasMeshPositionCostAndGradientCalculator
 {
-public :
-  using Self = AtlasMeshPositionCostAndGradientCalculator;
-  using Superclass = itk::Object;
-  using Pointer = itk::SmartPointer< Self >;
-  using ConstPointer = itk::SmartPointer< const Self >;
+public:
+  // Sliding boundary conditions let a node move only along the image axes its canMove flags allow, and affine ones
+  // restrict the mesh to affine deformations
+  enum class BoundaryCondition { Sliding, Affine };
 
-  itkNewMacro( Self );
-  itkOverrideGetNameOfClassMacro(AtlasMeshPositionCostAndGradientCalculator);
+  explicit AtlasMeshPositionCostAndGradientCalculator( BoundaryCondition boundaryCondition );
+  virtual ~AtlasMeshPositionCostAndGradientCalculator() = default;
+  AtlasMeshPositionCostAndGradientCalculator( const AtlasMeshPositionCostAndGradientCalculator& ) = delete;
+  AtlasMeshPositionCostAndGradientCalculator& operator=( const AtlasMeshPositionCostAndGradientCalculator& ) = delete;
 
-  using TransformType = itk::AffineTransform< double, 3 >;
+  // The image axes of sliding boundary conditions, which are those of the mesh without a transform
+  void SetMeshToImageTransform( const AffineTransform& meshToImageTransform );
 
-  void SetMeshToImageTransform( const TransformType* meshToImageTransform );
-
-  AtlasPositionGradientContainerType* GetPositionGradient() const
-    {
-    return m_PositionGradient;
-    }
-
-  double GetMinLogLikelihoodTimesPrior() const
-    {
-    return m_MinLogLikelihoodTimesPrior;
-    }
-
-  virtual void Rasterize( const AtlasMesh* mesh );
-
-  // Evaluates only the cost, which is enough for searches that compare positions
-  void RasterizeCost( const AtlasMesh* mesh );
-
-  enum BoundaryConditionType { NONE, SLIDING, AFFINE };
-  void SetBoundaryCondition( BoundaryConditionType boundaryCondition )
-    {
-    m_BoundaryCondition = boundaryCondition;
-    }
+  // Returns the cost of the mesh with its nodes at positions and writes its gradient, both nodes x 3. If a tetrahedron
+  // has folded, the cost is the largest double and the gradient zero.
+  virtual double Evaluate( const AtlasMesh& mesh, std::span< const double > positions, std::span< double > gradient );
 
 protected:
-  AtlasMeshPositionCostAndGradientCalculator();
-  ~AtlasMeshPositionCostAndGradientCalculator() override = default;
+  using Vertices = std::array< Point, 4 >;
 
-  // The contribution of one tetrahedron, with the gradient indexed by vertex and axis
+  // The gradient of the contribution of one tetrahedron, indexed by vertex and axis
+  struct TetrahedronGradient
+  {
+    double  m_Values[ 4 ][ 3 ];
+  };
+
   struct TetrahedronContribution
   {
     double  m_Cost;
-    double  m_Gradient[ 4 ][ 3 ];
+    TetrahedronGradient  m_Gradient;
   };
 
-  virtual void AddDataContribution( std::size_t tetrahedron,
-                                    const AtlasMesh::PointType& p0,
-                                    const AtlasMesh::PointType& p1,
-                                    const AtlasMesh::PointType& p2,
-                                    const AtlasMesh::PointType& p3,
+  virtual void AddDataContribution( const TetrahedronAlphas& alphas, std::size_t tetrahedron, const Vertices& vertices,
                                     TetrahedronContribution& contribution ) const
-    {
-    }
+  {
+  }
 
-  // For cost and gradient contributions that don't come from tetrahedra
-  virtual void PostProcessCostAndGradient( const AtlasMesh* mesh )
-    {
-    }
+  // Adds the terms that don't come from tetrahedra to the gradient, and returns their cost
+  virtual double AddNodeTerms( std::span< const double > positions, std::span< double > gradient ) const
+  {
+    return 0.0;
+  }
 
+  // The data term of a tetrahedron that for each voxel is a mixture of per-class values, as AddMixtureContribution
+  // describes, with the classes and alphas of the mesh
   template< bool TAddCost, typename TGetValues >
-  void AddMixtureContribution( std::size_t tetrahedron,
-                               const AtlasMesh::PointType& p0,
-                               const AtlasMesh::PointType& p1,
-                               const AtlasMesh::PointType& p2,
-                               const AtlasMesh::PointType& p3,
-                               const VoxelSelection& voxels,
-                               TGetValues&& getValues,
-                               std::size_t classStride,
-                               double gradientScale,
-                               TetrahedronContribution& contribution ) const
-    {
-    const std::uint32_t  firstAlpha = m_Alphas->m_Offsets[ tetrahedron ];
-    kvl::AddMixtureContribution< TAddCost >( TetrahedronRasterizer( p0, p1, p2, p3, voxels.GetSize() ), voxels,
-                                             m_Alphas->m_Classes.data() + firstAlpha, m_Alphas->m_Alphas.data() + firstAlpha,
-                                             m_Alphas->m_Offsets[ tetrahedron + 1 ] - firstAlpha,
+  static void AddMixtureContribution( const TetrahedronAlphas& alphas, std::size_t tetrahedron, const Vertices& vertices,
+                                      const VoxelSelection& voxels, TGetValues&& getValues, std::size_t classStride,
+                                      double gradientScale, TetrahedronContribution& contribution )
+  {
+    const std::uint32_t  firstAlpha = alphas.m_Offsets[ tetrahedron ];
+    kvl::AddMixtureContribution< TAddCost >( TetrahedronRasterizer( vertices[ 0 ], vertices[ 1 ], vertices[ 2 ], vertices[ 3 ], voxels.GetSize() ),
+                                             voxels, alphas.m_Classes.data() + firstAlpha, alphas.m_Alphas.data() + firstAlpha,
+                                             alphas.m_Offsets[ tetrahedron + 1 ] - firstAlpha,
                                              std::forward< TGetValues >( getValues ), classStride, gradientScale,
-                                             contribution.m_Cost, contribution.m_Gradient );
-    }
-
-  double  m_MinLogLikelihoodTimesPrior = 0;
-  bool  m_ComputeGradient = true;
-  std::shared_ptr< const TetrahedronAlphas >  m_Alphas;
+                                             contribution.m_Cost, contribution.m_Gradient.m_Values );
+  }
 
 private:
-  ITK_DISALLOW_COPY_AND_MOVE(AtlasMeshPositionCostAndGradientCalculator);
+  void ImposeSlidingBoundaryConditions( const AtlasMesh& mesh, std::span< double > gradient ) const;
+  void ImposeAffineBoundaryConditions( std::span< const double > positions, std::span< double > gradient );
 
-  void ImposeSlidingBoundaryConditions( const AtlasMesh* mesh );
-  void ImposeAffineBoundaryConditions( const AtlasMesh* mesh );
-
-  AtlasPositionGradientContainerType::Pointer  m_PositionGradient;
-  std::atomic< bool >  m_Abort{ false };
-  BoundaryConditionType  m_BoundaryCondition = SLIDING;
-  vnl_matrix< double >  m_AffineProjectionMatrix;
-  itk::Matrix< double >  m_SlidingBoundaryCorrectionMatrices[ 8 ];
-  std::vector< TetrahedronContribution >  m_Contributions;
-  ContainerPool< AtlasPositionGradientContainerType >  m_GradientPool;
+  BoundaryCondition  m_BoundaryCondition;
+  std::array< vnl_matrix_fixed< double, 3, 3 >, 8 >  m_SlidingBoundaryCorrectionMatrices;
+  vnl_matrix< double >  m_AffineBasis;
+  ThreadBuffer< TetrahedronGradient >  m_Gradients;
 };
 
 } // end namespace kvl
-
-#endif

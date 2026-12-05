@@ -1,14 +1,12 @@
-#ifndef __kvlMixtureContribution_h
-#define __kvlMixtureContribution_h
+#pragma once
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <type_traits>
-#include <vector>
 
-#include "kvlFastMath.h"
+#include "kvlCacheLineAllocator.h"
 #include "kvlTetrahedronRasterizer.h"
 #include "kvlVoxelSelection.h"
 
@@ -43,10 +41,9 @@ void AddMixtureContribution( const TetrahedronRasterizer& rasterizer,
                              double ( &gradient )[ 4 ][ 3 ] )
 {
   thread_local VoxelList  voxelList;
-  thread_local std::vector< std::uint32_t >  rows;
-  thread_local std::vector< float >  likelihoods;
-  thread_local std::vector< std::array< float, 4 > >  alphas;
-  thread_local std::vector< std::size_t >  valueOffsets;
+  thread_local ThreadBuffer< std::uint32_t >  rows;
+  thread_local ThreadBuffer< std::array< float, 4 > >  alphas;
+  thread_local ThreadBuffer< std::size_t >  valueOffsets;
 
   const std::size_t  numberOfCandidates = rasterizer.CollectVoxels( voxels.GetSize(), voxelList );
   if ( rows.size() < numberOfCandidates )
@@ -94,14 +91,10 @@ void AddMixtureContribution( const TetrahedronRasterizer& rasterizer,
 #endif
     }
 
-  if ( likelihoods.size() < numberOfVoxels )
-    {
-    likelihoods.resize( 2 * numberOfVoxels );
-    }
-
   // Single precision sums are only good for so many terms
   constexpr std::size_t  batchSize = 32;
   double  accumulated[ 4 ][ 3 ] = {};
+  double  sumOfLogarithms = 0.0;
   for ( std::size_t batchStart = 0; batchStart < numberOfVoxels; batchStart += batchSize )
     {
     const std::size_t  batchEnd = std::min( numberOfVoxels, batchStart + batchSize );
@@ -132,8 +125,12 @@ void AddMixtureContribution( const TetrahedronRasterizer& rasterizer,
           }
         }
 
-      const float  likelihood = 1e-15f + weights[ 3 ] + weights[ 0 ] * pi[ 0 ] + weights[ 1 ] * pi[ 1 ] + weights[ 2 ] * pi[ 2 ]; // don't want to divide by zero
-      likelihoods[ voxel ] = likelihood;
+      // The floor keeps a voxel whose class likelihoods all underflowed from making the cost infinite
+      const float  likelihood = 1e-15f + weights[ 3 ] + weights[ 0 ] * pi[ 0 ] + weights[ 1 ] * pi[ 1 ] + weights[ 2 ] * pi[ 2 ];
+      if constexpr ( TAddCost )
+        {
+        sumOfLogarithms += std::log( likelihood );
+        }
       const float  inverseLikelihood = 1.0f / likelihood;
       for ( int vertex = 0; vertex < 4; vertex++ )
         {
@@ -153,7 +150,7 @@ void AddMixtureContribution( const TetrahedronRasterizer& rasterizer,
 
   if constexpr ( TAddCost )
     {
-    cost -= SumOfLogarithms( likelihoods.data(), numberOfVoxels );
+    cost -= sumOfLogarithms;
     }
   for ( int axis = 0; axis < 3; axis++ )
     {
@@ -168,5 +165,3 @@ void AddMixtureContribution( const TetrahedronRasterizer& rasterizer,
 }
 
 } // end namespace kvl
-
-#endif
