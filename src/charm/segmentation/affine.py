@@ -280,11 +280,10 @@ class AffineRegistration:
             if maximal_deformation == 0:
                 break
 
-        # Four nodes are enough to recover an affine transform
-        nodes = [0, 110, 201, 302]
-        before = np.vstack((original_positions[nodes].T, np.ones(4)))
-        after = np.vstack((mesh.points[nodes].T, np.ones(4)))
-        extra_image_to_image = after @ np.linalg.inv(before)
+        # The boundary conditions keep the deformation affine, so it's the transform that maps the nodes there
+        ones = np.ones((len(original_positions), 1))
+        solution = np.linalg.lstsq(np.hstack((original_positions, ones)), np.hstack((mesh.points, ones)), rcond=None)[0]
+        extra_image_to_image = solution.T
         logger.debug(f"appliedScaling: {np.linalg.det(extra_image_to_image) ** (1 / 3):0.4f}")
         summary = {"numberOfIterations": number_of_iterations, "cost": cost}
         return extra_image_to_image @ initial_image_to_image, summary
