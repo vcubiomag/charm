@@ -13,17 +13,10 @@ def write_image(file_name, buffer, cropping, example):
     gems.KvlImage(uncropped).write(file_name, example.transform_matrix)
 
 
-def _log_intensities(intensities):
-    log_intensities = intensities.astype(float)
-    # The C++ code skips voxels whose log intensity is zero, so nudge intensities of one
-    log_intensities[log_intensities == 1] += 1e-5
-    return np.log(log_intensities, out=log_intensities)
-
-
 def log_transform(image_buffers, mask):
     log_buffers = np.zeros(image_buffers.shape, order="F")
     for contrast in range(image_buffers.shape[-1]):
-        log_buffers[..., contrast][mask] = _log_intensities(image_buffers[..., contrast][mask])
+        log_buffers[..., contrast][mask] = np.log(image_buffers[..., contrast][mask], dtype=float)
     return log_buffers
 
 
@@ -194,7 +187,7 @@ def segment_upsampled(
     # The scans are already bias corrected
     voxels, data = _masked_voxels(image_buffers, mask)
     del image_buffers
-    data = _log_intensities(data)
+    data = np.log(data, dtype=float)
 
     labels = np.array(specification.free_surfer_labels, dtype=np.uint16)
     segmentation_tissues = tissue_settings["segmentation_tissues"]
