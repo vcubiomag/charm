@@ -1210,14 +1210,11 @@ class Msh:
             tetrahedron quality measures" Finite Elements in Analysis and Design
             15.3 (1994): 255-261.
         """
-        equilateral_tetrahedron_value = 8.479670
-
         mask = self.elm.get_tetrahedra(tags)
-        gamma = _kernels.tetrahedra_gamma(
+        return _normalized_gamma(
             np.ascontiguousarray(self.nodes.node_coord, dtype=np.float64),
             np.ascontiguousarray(self.elm.node_number_list[mask], dtype=np.int32),
         )
-        return np.divide(gamma, equilateral_tetrahedron_value, out=gamma)
 
     def smooth_surfaces(self, n_steps, step_size=0.3, tags=None, max_gamma=5):
         """In-place smoothing of the mesh surfaces using Taubin smoothing,
@@ -1243,33 +1240,31 @@ class Msh:
         """
         assert step_size > 0 and step_size < 1
         idx = self.elm.get_triangles(tags)
-        surf_nodes = np.unique(self.elm.node_number_list[idx, :3]) - 1
         nodes_mask = np.zeros(self.nodes.nr, dtype=bool)
-        nodes_mask[surf_nodes] = True
+        nodes_mask[self.elm.node_number_list[idx, :3] - 1] = True
+        surf_nodes = np.flatnonzero(nodes_mask)
 
-        adj_tr = node_adjacency(self.elm[self.elm.triangles, :3] - 1, self.nodes.nr)
+        adj_tr = node_adjacency(self.elm.node_number_list[self.elm.get_triangles(), :3] - 1, self.nodes.nr)
         adj_indices = np.ascontiguousarray(adj_tr.indices, np.uint64)
         adj_indptr = np.ascontiguousarray(adj_tr.indptr, np.uint64)
         surf_nodes = surf_nodes.astype(np.uint64)
 
-        th = self.elm[self.elm.tetrahedra] - 1
+        th = self.elm.node_number_list[self.elm.get_tetrahedra()] - 1
         th = th[nodes_mask[th].any(axis=1)]
+        tetrahedra = np.ascontiguousarray(th + 1, dtype=np.int32)
 
         def _get_bad_gamma(gamma, max_gamma):
             return np.isnan(gamma) + (gamma > max_gamma)
 
         nodes_coords = np.ascontiguousarray(self.nodes.node_coord, float)
-        smooth_mesh = Msh(nodes_coords, {"tetrahedra": th + 1})
-        gamma = smooth_mesh.compute_normalized_gamma()
+        gamma = _normalized_gamma(nodes_coords, tetrahedra)
         n_badgamma = _get_bad_gamma(gamma, max_gamma).sum()
         for i in range(n_steps):
             nc_before = nodes_coords.copy()
             _kernels.gauss_smooth_simple(surf_nodes, nodes_coords, adj_indices, adj_indptr, float(step_size))
             # Taubin's inflating step, which counters the shrinking of the first
             _kernels.gauss_smooth_simple(surf_nodes, nodes_coords, adj_indices, adj_indptr, -1.05 * float(step_size))
-
-            smooth_mesh.nodes.node_coord = nodes_coords
-            gamma = smooth_mesh.compute_normalized_gamma()
+            gamma = _normalized_gamma(nodes_coords, tetrahedra)
 
             # Reverting the bad tetrahedra takes at most 4 iterations. The limit ensures stability.
             idx_badtet = _get_bad_gamma(gamma, max_gamma)
@@ -1280,15 +1275,13 @@ class Msh:
                 idx_badnodes = np.zeros(self.nodes.nr, dtype=bool)
                 idx_badnodes[th[idx_badtet]] = True
                 nodes_coords[idx_badnodes] = nc_before[idx_badnodes]
-
-                smooth_mesh.nodes.node_coord = nodes_coords
-                gamma = smooth_mesh.compute_normalized_gamma()
+                gamma = _normalized_gamma(nodes_coords, tetrahedra)
 
                 idx_badtet = _get_bad_gamma(gamma, max_gamma)
 
             n_badgamma = idx_badtet.sum()
 
-        self.nodes.node_coord = smooth_mesh.nodes.node_coord
+        self.nodes.node_coord = nodes_coords
 
     def split_tets_along_lines(self, lines, do_checks=True):
         """Add a node halfway between each of the given (idx_n1, idx_n2) pairs of nodes in turn,
@@ -1575,6 +1568,13 @@ def node_to_elements(node_list, nr_nodes, nodes=None):
     if positions is not None:
         order = positions[order]
     return ptr, order // node_list.shape[1]
+
+
+def _normalized_gamma(nodes, tetrahedra):
+    """The gamma quality of (n, 4) one-based int32 tetrahedra, 1 for an equilateral one and nan for an inverted one."""
+    equilateral_tetrahedron_value = 8.479670
+    gamma = _kernels.tetrahedra_gamma(nodes, tetrahedra)
+    return np.divide(gamma, equilateral_tetrahedron_value, out=gamma)
 
 
 def _tetrahedra_faces(th):
