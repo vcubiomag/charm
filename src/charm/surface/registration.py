@@ -158,7 +158,7 @@ def _control_weights(x, control, k=8):
     # optimizer needs.
     control = control.numpy()
     spacing = np.median(KDTree(control).query(control, k=2)[0][:, 1])
-    dist, idx = KDTree(control).query(x.numpy(), k=k)
+    dist, idx = KDTree(control).query(x.numpy(), k=k, workers=torch.get_num_threads())
     weights = np.exp(-0.5 * (dist / spacing) ** 2)
     weights /= weights.sum(1, keepdims=True)
     return torch.tensor(idx), torch.tensor(weights, dtype=torch.float32)
@@ -216,7 +216,7 @@ class _SphereField:
         tree = KDTree(sphere)
         self.grids = []
         for axes in ((0, 1, 2), (2, 0, 1)):
-            dist, idx = tree.query(points[:, axes], k=4)
+            dist, idx = tree.query(points[:, axes], k=4, workers=torch.get_num_threads())
             weights = 1 / np.maximum(dist, 1e-9)
             weights /= weights.sum(1, keepdims=True)
             grid = np.einsum("pk,pkc->pc", weights, values[idx]).reshape(height, width + 3, -1)
