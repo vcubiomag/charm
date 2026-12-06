@@ -19,6 +19,7 @@ Linear and non-linear transformations.
 """
 
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 
 import nibabel as nib
 import numpy as np
@@ -413,16 +414,26 @@ def resample_vol(vol, affine, target_res, order=1, mode="nearest"):
     corner = -0.5 * np.ones(3)
     offset = affine[:3, :3].dot(corner) - new_affine[:3, :3].dot(corner)
     new_affine[:3, 3] += offset
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", category=UserWarning)
-        resampled = scipy.ndimage.affine_transform(
+    # The voxel coordinates define the center of the voxels
+    offset = (transform - 1) / 2.0
+    output_shape = (vol.shape / transform).astype(int)
+    resampled = np.empty(output_shape, dtype=vol.dtype)
+
+    def resample_slab(start):
+        stop = min(start + 16, output_shape[0])
+        scipy.ndimage.affine_transform(
             vol,
             transform,
-            # the voxel coordinates define the center of the voxels
-            offset=(transform - 1) / 2.0,
-            output_shape=(vol.shape / transform).astype(int),
+            offset=offset + [transform[0] * start, 0, 0],
+            output_shape=(stop - start, *output_shape[1:]),
+            output=resampled[start:stop],
             order=order,
             mode=mode,
         )
+
+    # scipy releases the GIL, and each output voxel depends on its own coordinates only, so slabs run in parallel
+    with warnings.catch_warnings(), ThreadPoolExecutor() as executor:
+        warnings.simplefilter("ignore", category=UserWarning)
+        list(executor.map(resample_slab, range(0, output_shape[0], 16)))
 
     return resampled, new_affine, original_res
