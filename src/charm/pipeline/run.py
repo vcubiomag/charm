@@ -372,10 +372,11 @@ def _create_surfaces(worker, sub_files, settings, atlas):
     # Each hemisphere is independent, so they run side by side. Nothing but the report comes after them, so they also
     # run alongside the rest of the pipeline.
     logger.info("Generating spherical registrations")
+    n_workers = surface_settings["spherical_registration_process_pool"]
     registrations = BackgroundTasks(
-        surface_settings["spherical_registration_process_pool"],
+        n_workers,
         spherical_registration,
-        itertools.product([sub_files], HEMISPHERES),
+        itertools.product([sub_files], HEMISPHERES, [min(n_workers, len(HEMISPHERES))]),
         initializer=worker_initializer if console_logging_enabled() else None,
     )
 
