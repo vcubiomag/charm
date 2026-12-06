@@ -86,10 +86,13 @@ def open_cube(mask, iterations=1):
 
 def fill_holes(mask):
     """Fill the background components that have no connection of connectivity 1 to the image border."""
-    labels, count = ndimage.label(~mask)
+    # Labeling and indexing are several times faster in C order, and the transpose has the same components
+    transposed = mask.flags["F_CONTIGUOUS"] and not mask.flags["C_CONTIGUOUS"]
+    labels, count = ndimage.label(~(mask.T if transposed else mask))
     reaches_border = np.zeros(count + 1, dtype=bool)
     for axis in range(mask.ndim):
         reaches_border[labels[_face(mask.ndim, axis, 0)]] = True
         reaches_border[labels[_face(mask.ndim, axis, -1)]] = True
     reaches_border[0] = False
-    return ~reaches_border[labels]
+    filled = ~reaches_border[labels]
+    return filled.T if transposed else filled

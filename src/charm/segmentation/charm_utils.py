@@ -515,6 +515,11 @@ def _get_largest_components(vol, se, vol_limit=0, num_limit=-1):
         Binary dimX x dimY x dimZ array where entries corresponding to retained
         components are True and the remaining entries are False.
     """
+    # Labeling and indexing are several times faster in C order. Components are the same in the transpose of the
+    # volume and the structuring element.
+    transposed = vol.flags["F_CONTIGUOUS"] and not vol.flags["C_CONTIGUOUS"]
+    if transposed:
+        vol, se = vol.T, np.transpose(se)
     vol_lbl = label(vol, se)[0]
     region_size = np.bincount(vol_lbl.ravel())
     region_size[0] = 0  # disregard background (label=0)
@@ -525,7 +530,8 @@ def _get_largest_components(vol, se, vol_limit=0, num_limit=-1):
 
     is_retained = np.zeros(region_size.size, dtype=bool)
     is_retained[labels] = True
-    return is_retained[vol_lbl]
+    retained = is_retained[vol_lbl]
+    return retained.T if transposed else retained
 
 
 def register_t1_t2(fixed_image, moving_image, output_image):
