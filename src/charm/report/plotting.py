@@ -58,7 +58,8 @@ def _final_overlay(labeling, labels=(1, 2, 3, 6, 9, 8, 7, 5), medfilter_size=Non
     tissues_buffer = np.round(np.squeeze(tissues.get_fdata()))
     if medfilter_size is not None:
         tissues_buffer = ndimage.median_filter(tissues_buffer, size=medfilter_size)
-    tissue_mask = np.zeros(tissues_buffer.shape, dtype=bool)
+    # In the memory order of the image, which is Fortran's. Mixing orders made each step stride across memory.
+    tissue_mask = np.zeros_like(tissues_buffer, dtype=bool)
     label_buffer = np.zeros_like(tissues_buffer)
     for label in labels:
         tissue_mask |= tissues_buffer == label

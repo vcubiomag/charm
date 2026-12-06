@@ -39,6 +39,7 @@ SOFTWARE.
 
 import json
 from base64 import b64encode
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from string import Template
 
@@ -118,7 +119,8 @@ def niis_to_mosaic(niis, interpolation_order, maxsize=256):
 
 def _webp_base64(im):
     buffer = BytesIO()
-    im.save(buffer, format="WebP", lossless=True, method=6)
+    # For lossless images the quality is the effort of the encoder. Higher values took longer for files no smaller.
+    im.save(buffer, format="WebP", lossless=True, method=6, quality=25)
     return b64encode(buffer.getvalue()).decode("ascii")
 
 
@@ -151,10 +153,14 @@ def form_brainsprite(imgs, shape, affine, page, js_query_path, brain_sprite_path
     with open(brain_sprite_path) as f:
         brainsprite = f.read()
 
+    # The encoder releases the GIL
+    with ThreadPoolExecutor() as executor:
+        encoded = list(executor.map(_webp_base64, imgs))
+
     return Template(page).safe_substitute(
         data_base64="".join(
-            f'<img id="{name}" class="hidden" src="data:image/webp;base64,{_webp_base64(img)}" alt="{name}" />\n'
-            for img, name in zip(imgs, names, strict=True)
+            f'<img id="{name}" class="hidden" src="data:image/webp;base64,{data}" alt="{name}" />\n'
+            for data, name in zip(encoded, names, strict=True)
         ),
         dropdown1=options(select[0]),
         dropdown2=options(select[1]),
