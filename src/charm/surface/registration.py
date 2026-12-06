@@ -143,8 +143,10 @@ def _fit_warp(x, moving, field, faces, reference_area, control, level):
         return _warp(x, displacement, idx, weights)
 
 
+# index_select rather than indexing with an array. The backward of indexing accumulates with index_put, which took 40%
+# of the time of a step and, in parallel, made the registration differ between runs.
 def _warp(x, displacement, idx, weights):
-    u = (weights[:, :, None] * displacement[idx]).sum(1)
+    u = (weights[:, :, None] * displacement.index_select(0, idx.ravel()).view(*idx.shape, 3)).sum(1)
     u = u - (u * x).sum(1, keepdim=True) * x
     x = x + u
     return x / torch.linalg.norm(x, dim=1, keepdim=True)
@@ -162,7 +164,7 @@ def _control_weights(x, control, k=8):
 
 
 def _signed_areas(x, faces):
-    a, b, c = x[faces[:, 0]], x[faces[:, 1]], x[faces[:, 2]]
+    a, b, c = (x.index_select(0, faces[:, i]) for i in range(3))
     return 0.5 * (torch.linalg.cross(b - a, c - a) * (a + b + c)).sum(1) / torch.linalg.norm(a + b + c, dim=1)
 
 
