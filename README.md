@@ -3,7 +3,7 @@
 This project is a port of the CHARM tool from the [simNIBS](https://github.com/simnibs/simnibs) toolkit which has the following major changes:
 - Bundled an optimized build of SAMSEG to speedup segmentation
 - Optimized numpy code across the entire codebase; replacing several parts with native implementations
-- Optimized build of mmg for faster mesh-repair and post-processing
+- Parallel remeshing with tetmorph in place of mmg for faster mesh-repair and post-processing
 - Optimized CGAL code for faster meshing
 - Modernized cyclopts CLI
 - Bundled atlases as hdf5 to reduce wheel size

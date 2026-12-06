@@ -10,10 +10,10 @@ import numpy as np
 import scipy.ndimage
 import scipy.sparse
 import scipy.sparse.csgraph
+import tetmorph
 
 from charm.logging import logger
 from charm.mesh import _kernels, cgal
-from charm.mesh._mmg3d import remesh
 from charm.mesh.element_tags import ElementTags
 from charm.mesh.io import write_msh
 from charm.mesh.msh import (
@@ -1237,7 +1237,7 @@ def _warn_dropped_labels(m, label_img):
 def _relabel_microtets(m, el_max=0.0001):
     """CGAL can create spurious groups of microscopic tetrahedra at region
     boundaries. Relabeling each group to its most common tag moves the
-    boundary away, so that mmg fixes them even with -nosurf.
+    boundary away, so that remeshing, which keeps the boundaries, fixes them.
 
     Parameters
     ----------
@@ -1275,51 +1275,36 @@ def _relabel_microtets(m, el_max=0.0001):
     return m
 
 
-def _morton_code(points):
-    """Position of each point along a Z-order curve over its bounding box."""
-
-    def spread_bits(v):
-        v = (v | (v << 16)) & 0x030000FF
-        v = (v | (v << 8)) & 0x0300F00F
-        v = (v | (v << 4)) & 0x030C30C3
-        return (v | (v << 2)) & 0x09249249
-
-    low = points.min(axis=0)
-    cells = (points - low) / (points.max(axis=0) - low).max() * (2**10 - 1)
-    x, y, z = cells.astype(np.int64).T
-    return spread_bits(x) | (spread_bits(y) << 1) | (spread_bits(z) << 2)
+# CGAL reads the size field as the largest circumradius of a tetrahedron, which for a regular one is the length of its
+# edges over this
+_EDGES_PER_CIRCUMRADIUS = 1.633
 
 
-def _spatially_ordered(nodes, tetrahedra, tetrahedra_tags, triangles):
-    # CGAL's concurrent meshing leaves neighbors scattered in memory, and mmg
-    # visits elements through their neighbors. Sorting more than halves its run
-    # time on a 4M tetrahedra head mesh, ahead of mmg's own Scotch renumbering.
-    node_order = np.argsort(_morton_code(nodes), kind="stable")
-    new_number = np.empty(len(node_order), dtype=tetrahedra.dtype)
-    new_number[node_order] = np.arange(1, len(node_order) + 1)
+def _improve_mesh(m, cap, affine, smooth_steps=0, skin_care=0, skin_tag=None, noinsert=False, debug_path=None):
+    """Improve mesh quality and smooth the surfaces using tetmorph.
 
-    nodes = nodes[node_order]
-    tetrahedra = new_number[tetrahedra - 1]
-    tet_order = np.argsort(_morton_code(nodes[tetrahedra - 1].mean(1)), kind="stable")
-    return (
-        nodes,
-        tetrahedra[tet_order],
-        tetrahedra_tags[tet_order],
-        new_number[triangles - 1],
-    )
-
-
-def _run_mmg(m, repeats=2, mmg_noinsert=True):
-    """Improve mesh quality using mmg3d.
+    The tetrahedra are remeshed until their edges fit the cap and the triangles
+    between the tissues, the surfaces are smoothed, and the tetrahedra are remeshed again.
+    The triangles keep their nodes, so the tissues keep their volumes while remeshing.
 
     Parameters
     ----------
     m : charm.mesh.msh.Msh
         Mesh structure, with triangles and tetrahedra.
-    repeats : int
-        Number of mmg runs.
-    mmg_noinsert : bool
+    cap : ndarray
+        The largest edge length at each voxel.
+    affine : ndarray
+        Affine transformation from voxel indices of the cap to mesh space.
+    smooth_steps : int
+        Number of smoothing steps applied to all surfaces.
+    skin_care : int
+        Number of additional smoothing steps applied to the skin.
+    skin_tag : int or None
+        Tag of the skin triangles.
+    noinsert : bool
         Do not insert additional points.
+    debug_path : str or None
+        Where to write the mesh before it is remeshed the second time.
 
     Returns
     -------
@@ -1327,33 +1312,42 @@ def _run_mmg(m, repeats=2, mmg_noinsert=True):
         Mesh structure.
     """
     logger.info("Improving Mesh Quality")
+    is_tri = m.elm.elm_type == 2
+    is_tet = m.elm.elm_type == 4
+    mesh = tetmorph.Mesh(
+        m.nodes.node_coord,
+        m.elm.node_number_list[is_tet] - 1,
+        m.elm.tag1[is_tet],
+        m.elm.node_number_list[is_tri, :3] - 1,
+        m.elm.tag1[is_tri],
+    )
+    del m
 
-    for i in range(repeats):
-        is_tri = m.elm.elm_type == 2
-        is_tet = m.elm.elm_type == 4
-        nodes, tets, tet_tags, tris = _spatially_ordered(
-            m.nodes.node_coord.astype(np.float64),
-            m.elm.node_number_list[is_tet].astype(np.int32),
-            m.elm.tag1[is_tet].astype(np.int32),
-            m.elm.node_number_list[is_tri, :3].astype(np.int32),
-        )
-        nodes, tets, tet_tags, tris, tri_tags = remesh(
-            np.ascontiguousarray(nodes),
-            np.ascontiguousarray(tets),
-            np.ascontiguousarray(tet_tags),
-            np.ascontiguousarray(tris),
-            np.ascontiguousarray(m.elm.tag1[is_tri], dtype=np.int32),
-            noinsert=mmg_noinsert,
-            hsiz=None if mmg_noinsert else 100.0,
-            hmin=None if mmg_noinsert else 1.3,
-        )
-        elements = Elements(triangles=tris, tetrahedra=tets)
+    def as_msh():
+        nodes, tets, tet_tags, tris, tri_tags = mesh.arrays()
+        elements = Elements(triangles=tris + 1, tetrahedra=tets + 1)
         elements.tag1 = np.concatenate((tri_tags, tet_tags)).astype(elements.tag1.dtype)
         elements.tag2 = elements.tag1.copy()
-        m = Msh(Nodes(nodes), elements)
+        return Msh(Nodes(nodes), elements)
 
-        logger.info(f"Tetraedras after remeshing run {i + 1}: {len(m.elm.tetrahedra)}")
+    mesh.remesh(cap, affine, insert=not noinsert)
 
+    if smooth_steps > 0:
+        logger.info("Smoothing Mesh Surfaces")
+        mesh.smooth_surfaces(smooth_steps, step=0.3, min_quality=0.1)
+
+    if skin_care > 0:
+        logger.info("Extra Skin Care")
+        mesh.smooth_surfaces(skin_care, step=0.3, tags=None if skin_tag is None else [skin_tag], min_quality=0.1)
+
+    if debug_path is not None:
+        write_msh(as_msh(), os.path.join(debug_path, "before_remesh.msh"))
+
+    # Changes nothing where the smoothing changed nothing
+    mesh.remesh(cap, affine, insert=not noinsert)
+
+    m = as_msh()
+    logger.info(f"Tetraedras after remeshing: {len(m.elm.tetrahedra)}")
     return m
 
 
@@ -1439,7 +1433,7 @@ def create_mesh(
     skin_care: int (optional)
         Number of additional smoothing steps applied to the skin. Default: 20
     mmg_noinsert : bool, optional, default: False
-        Keep MMG from inserting points, so the number of elements does not grow (not recommended).
+        Keep the remeshing from inserting points, so the number of elements does not grow (not recommended).
     debug : bool, optional, default: False
         Whether to save intermediate mesh results
     debug_path : string, optional, default: ""
@@ -1538,7 +1532,6 @@ def create_mesh(
         with_triangles=False,
     )
 
-    del size_field
     del distance_field
 
     logger.info(f"Time to mesh: {format_time(time.perf_counter() - start)}")
@@ -1570,20 +1563,19 @@ def create_mesh(
         write_msh(m, os.path.join(debug_path, "before_smooth.msh"))
 
     trim_heap()
-    m = _run_mmg(m, 1, mmg_noinsert)
-
-    if smooth_steps > 0:
-        logger.info("Smoothing Mesh Surfaces")
-        m.smooth_surfaces(smooth_steps, step_size=0.3, max_gamma=10)
-
-    if skin_care > 0:
-        logger.info("Extra Skin Care")
-        m.smooth_surfaces(skin_care, step_size=0.3, tags=skin_tag, max_gamma=10)
-
-    if debug:
-        write_msh(m, os.path.join(debug_path, "before_mmg.msh"))
-
-    m = _run_mmg(m, 2, mmg_noinsert)
+    # In place, as the field is as large as the image
+    size_field *= _EDGES_PER_CIRCUMRADIUS
+    m = _improve_mesh(
+        m,
+        size_field,
+        affine,
+        smooth_steps=smooth_steps,
+        skin_care=skin_care,
+        skin_tag=skin_tag,
+        noinsert=mmg_noinsert,
+        debug_path=debug_path if debug else None,
+    )
+    del size_field
 
     logger.info(f"Time to post-process mesh: {format_time(time.perf_counter() - start)}")
     return m
