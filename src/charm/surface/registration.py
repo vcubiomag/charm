@@ -51,8 +51,9 @@ def spherical_registration(m2m: SubjectFiles, hemi: str):
     logger.info(f"Generating sphere ({hemi})")
     start = time.perf_counter()
     sphere = template_sphere(white, hemi)
+    # The spheres have the faces of white, whose topology was checked when it was read
     write_gifti_surface(
-        cortech.Sphere(sphere, white.faces),
+        cortech.Sphere(sphere, white.faces, check_topology=False),
         m2m.get_surface(hemi, "sphere"),
         element_tag=ElementTags.from_surface_file_name("sphere", hemi),
     )
@@ -64,7 +65,7 @@ def spherical_registration(m2m: SubjectFiles, hemi: str):
     target = cortech.Surface(fsavg_white, fsavg_faces, check_topology=False)
     registered = register_sphere(white, sphere, target, fsavg_sphere)
     write_gifti_surface(
-        cortech.Sphere(registered, white.faces),
+        cortech.Sphere(registered, white.faces, check_topology=False),
         m2m.get_surface(hemi, "sphere.reg"),
         element_tag=ElementTags.from_surface_file_name("sphere.reg", hemi),
     )
