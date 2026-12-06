@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 
 from charm.logging import logger
@@ -99,7 +101,9 @@ def mask_from_surface(vertices, faces, affine, shape):
         logger.warning("The surface is empty, so is the mask")
         return np.zeros(shape, dtype=bool)
 
-    masks = [_rasterize_surface(vertices, faces, affine, shape, axis=axis) for axis in "xyz"]
+    # CGAL releases the GIL
+    with ThreadPoolExecutor(3) as executor:
+        masks = list(executor.map(lambda axis: _rasterize_surface(vertices, faces, affine, shape, axis=axis), "xyz"))
 
     # Rasterize along all three axes and keep voxels found by at least two, which
     # suppresses spurious voxels caused by bad topology.

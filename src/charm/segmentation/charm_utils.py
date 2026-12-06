@@ -582,7 +582,8 @@ def update_labeling_from_cortical_surfaces(
     """
 
     sm_label_img = nifti.load(m2m.tissue_labeling_upsampled)
-    sm_label_data = np.asanyarray(sm_label_img.dataobj)
+    # In C order, like the surface masks and the resampled labeling. Mixing orders doubled the time of the relabeling.
+    sm_label_data = np.ascontiguousarray(np.asanyarray(sm_label_img.dataobj))
 
     # The full SAMSEG labeling decides which regions to protect
     fs_label_img = nifti.load(m2m.labeling)
