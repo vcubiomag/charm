@@ -236,7 +236,8 @@ class _SphereField:
         wa = 1 - x[:, 2] ** 2
         wb = 1 - x[:, 0] ** 2
         a = self._sample(self.grids[0], x)
-        b = self._sample(self.grids[1], x[:, [1, 2, 0]])
+        # The axes in the order (1, 2, 0). A roll is a copy both ways, where indexing accumulates its gradient.
+        b = self._sample(self.grids[1], torch.roll(x, -1, 1))
         return (wa[:, None] * a + wb[:, None] * b) / (wa + wb)[:, None]
 
 
