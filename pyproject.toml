@@ -33,6 +33,7 @@ dependencies = [
     "pillow>=12.3.0",
     "scipy>=1.15.3",
     "tetmorph @ git+https://github.com/srimanachanta/tetmorph@efa04927a3d6b9a982ce720b3ebe18100dddaecd",
+    "threadpoolctl>=3.5",
     "torch>=2.6",
 ]
 
