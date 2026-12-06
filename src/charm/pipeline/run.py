@@ -139,9 +139,10 @@ def run(
 
                     atlas = _setup_atlas(settings["samseg"], sub_files.T2_reg, usesettings)
 
+                    estimated_surfaces = None
                     if segmentation_worker is not None:
                         segmentation_worker.run(
-                            _segmentation_stage,
+                            _prepare_segmentation,
                             sub_files,
                             settings,
                             atlas,
@@ -149,11 +150,17 @@ def run(
                             init_transform,
                             use_transform,
                             initatlas,
-                            segment,
-                            debug,
                         )
+                        # TopoFit needs only the scan and the affine registration, so the surfaces are estimated
+                        # alongside the segmentation
+                        if surface_worker is not None:
+                            estimated_surfaces = surface_worker.submit(
+                                _estimate_surfaces, sub_files, settings["surfaces"]
+                            )
+                        if segment:
+                            segmentation_worker.run(_segment, sub_files, settings, atlas, debug)
                 if surface_worker is not None:
-                    registrations = _create_surfaces(surface_worker, sub_files, settings, atlas)
+                    registrations = _create_surfaces(surface_worker, sub_files, settings, atlas, estimated_surfaces)
             if mesh_image:
                 _create_mesh(sub_files, settings, debug)
         except BaseException:
@@ -197,7 +204,7 @@ def _preload():
     import charm.surface.estimation  # noqa: F401
 
 
-def _segmentation_stage(sub_files, settings, atlas, noneck, init_transform, use_transform, initatlas, segment, debug):
+def _prepare_segmentation(sub_files, settings, atlas, noneck, init_transform, use_transform, initatlas):
     num_threads = settings["general"]["threads"]
     if isinstance(num_threads, int) and num_threads > 0:
         gems.set_number_of_threads(num_threads)
@@ -212,8 +219,6 @@ def _segmentation_stage(sub_files, settings, atlas, noneck, init_transform, use_
 
     if initatlas:
         _register_atlas(sub_files, settings, atlas, noneck, init_transform, use_transform)
-    if segment:
-        _segment(sub_files, settings, atlas, debug)
 
 
 def _prepare_inputs(sub_files, T1, T2, registerT2, force_qform, force_sform):
@@ -372,16 +377,18 @@ def _segment(sub_files, settings, atlas, debug):
     shutil.copyfile(templates.final_tissues_LUT, fn_LUT)
 
 
-def _create_surfaces(worker, sub_files, settings, atlas):
+def _create_surfaces(worker, sub_files, settings, atlas, estimated_surfaces=None):
+    """Finish the surfaces, estimating them first unless estimated_surfaces is the future of that."""
     logger.info("Starting surface creation")
     start = time.perf_counter()
 
     surface_settings = settings["surfaces"]
     tissue_map_simnibs = atlas.settings["conductivity_mapping"]["simnibs_tissues"]
 
-    os.makedirs(sub_files.surface_folder, exist_ok=True)
-
-    worker.run(_estimate_surfaces, sub_files, surface_settings)
+    if estimated_surfaces is None:
+        worker.run(_estimate_surfaces, sub_files, surface_settings)
+    else:
+        estimated_surfaces.result()
 
     # Each hemisphere is independent, so they run side by side. Nothing but the report comes after them, so they also
     # run alongside the rest of the pipeline.
@@ -410,6 +417,7 @@ def _create_surfaces(worker, sub_files, settings, atlas):
 
 def _estimate_surfaces(sub_files, surface_settings):
     logger.info("Estimating cortical surfaces")
+    os.makedirs(sub_files.surface_folder, exist_ok=True)
 
     from charm.surface import estimation
 

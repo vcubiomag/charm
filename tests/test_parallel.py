@@ -29,3 +29,10 @@ def test_worker_process_returns_results_and_raises():
         assert worker.run(_square, 3) == 9
         with pytest.raises(ValueError):
             worker.run(_fail, 1)
+
+
+def test_worker_process_submit_returns_a_future():
+    with WorkerProcess(_nothing) as worker:
+        future = worker.submit(_square, 4)
+        assert worker.run(_square, 3) == 9
+        assert future.result() == 16

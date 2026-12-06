@@ -1,6 +1,6 @@
 import multiprocessing as mp
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor
 
 
 class WorkerProcess:
@@ -21,9 +21,13 @@ class WorkerProcess:
     def __exit__(self, *_):
         self._executor.shutdown(cancel_futures=True)
 
+    def submit(self, fn: Callable, *args) -> Future:
+        """Start fn(*args) after the calls before it, and return its future."""
+        return self._executor.submit(fn, *args)
+
     def run(self, fn: Callable, *args):
         """The result of fn(*args), raising its exception if any."""
-        return self._executor.submit(fn, *args).result()
+        return self.submit(fn, *args).result()
 
 
 class BackgroundTasks:
