@@ -6,7 +6,8 @@ from concurrent.futures import Future, ProcessPoolExecutor
 class WorkerProcess:
     """A spawned process for a stage of the pipeline, which returns all of its memory to the system by exiting.
 
-    It starts right away, so that it imports its modules while the caller does other work.
+    It starts right away, so that it imports its modules while the caller does other work. Leaving the context doesn't
+    wait for it to exit, which took seconds when the system had paged out the code its shutdown runs.
     """
 
     def __init__(self, preload: Callable, initializer: Callable | None = None, initargs: tuple = ()):
@@ -19,7 +20,7 @@ class WorkerProcess:
         return self
 
     def __exit__(self, *_):
-        self._executor.shutdown(cancel_futures=True)
+        self._executor.shutdown(wait=False, cancel_futures=True)
 
     def submit(self, fn: Callable, *args) -> Future:
         """Start fn(*args) after the calls before it, and return its future."""
