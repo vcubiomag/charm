@@ -3,6 +3,7 @@ import itertools
 import os
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -410,19 +411,24 @@ def _estimate_surfaces(sub_files, surface_settings):
     curv = curv[0]
 
     logger.info("Estimating the central gray matter surface")
-    central = {
-        hemi.name: hemi.estimate_layers(
+
+    def central_surface(hemi):
+        return hemi.estimate_layers(
             surface_settings["central_surface_method"],
             surface_settings["central_surface_fraction"],
             curv=_smoothed_mean_curvature(hemi),
             return_surface=True,
         )
-        for hemi in cortex
-    }
 
-    _write_cortex_as_gifti(cortex, sub_files)
-    _write_gifti(central["lh"], sub_files, "central", "lh")
-    _write_gifti(central["rh"], sub_files, "central", "rh")
+    with ThreadPoolExecutor() as executor:
+        # The hemispheres are independent, and NumPy releases the GIL in the SVDs that take most of the time
+        central = dict(zip((hemi.name for hemi in cortex), executor.map(central_surface, cortex), strict=True))
+
+        surfaces = [(hemi.white, "white", hemi.name) for hemi in cortex]
+        surfaces += [(hemi.pial, "pial", hemi.name) for hemi in cortex]
+        surfaces += [(surface, "central", hemi) for hemi, surface in central.items()]
+        # Compression takes most of the time of writing, and zlib releases the GIL
+        list(executor.map(lambda args: _write_gifti(*args, sub_files), surfaces))
     _write_vertex_data_as_curv(curv, sub_files)
 
 
@@ -610,17 +616,10 @@ def _smoothed_mean_curvature(hemi, n_iter: int = 10):
     )
 
 
-def _write_gifti(surface, sub_files, name, hemi):
+def _write_gifti(surface, name, hemi, sub_files):
     tag = ElementTags.from_surface_file_name(name, hemi)
     filename = sub_files.get_surface_from_element_tag(tag)
     write_gifti_surface(surface, filename, element_tag=tag)
-
-
-def _write_cortex_as_gifti(cortex, sub_files):
-    for hemi in cortex:
-        kw = {"sub_files": sub_files, "hemi": hemi.name}
-        _write_gifti(hemi.white, name="white", **kw)
-        _write_gifti(hemi.pial, name="pial", **kw)
 
 
 def _write_vertex_data_as_curv(curv, sub_files):
