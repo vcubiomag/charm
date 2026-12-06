@@ -346,6 +346,18 @@ def _ensure_skull(label_img, tissues, num_iter=1):
 def _morphological_operations(label_img, upper_part, simnibs_tissues):
     """Smooth the labeling and remove noise, ensure a CSF layer between GM and skull, and make the outer bone layer
     compact bone."""
+    # Only the head changes. The steps look at most 6 voxels away, when _ensure_csf erodes upper_part, so the bounding
+    # box of the head with a wider margin gives the same result, for a third less work.
+    margin = 7
+    nonzero = [np.flatnonzero(np.any(label_img, axis=axes)) for axes in ((1, 2), (0, 2), (0, 1))]
+    head = tuple(slice(max(n[0] - margin, 0), n[-1] + margin + 1) for n in nonzero)
+    label_img[head] = _clean_up_tissues(
+        label_img[head].copy(order="F"), upper_part[head].copy(order="F"), simnibs_tissues
+    )
+    return label_img
+
+
+def _clean_up_tissues(label_img, upper_part, simnibs_tissues):
     se = ndimage.generate_binary_structure(3, 3)
     se_n = ndimage.generate_binary_structure(3, 1)
     tissues = {**simnibs_tissues, "BG": 0}
