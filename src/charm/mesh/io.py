@@ -269,7 +269,8 @@ def read_gifti_surface(fn, element_tag: ElementTags | None = None):
     gii = nibabel.load(fn)
     if not isinstance(gii, nibabel.gifti.GiftiImage):
         raise TypeError(f"{fn} is not a GIFTI surface")
-    surface = cortech.Surface.from_gifti(gii)
+    # The surface only moves the vertices to scanner RAS, and a Msh needn't be manifold. Checking takes a second.
+    surface = cortech.Surface.from_gifti(gii, check_topology=False)
     surface.to_scanner_ras()
 
     if element_tag is not None:

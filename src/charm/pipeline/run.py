@@ -602,8 +602,10 @@ def _fs_lut_labels_to_fs_lut_values(labels_dict: dict[str, list[str]]):
 def _smoothed_mean_curvature(hemi, n_iter: int = 10):
     # Surface.curvature(smooth_iter=...) cannot be used: cortech 0.1 passes the
     # curvature as the step size of smooth_laplacian and raises a ValueError.
+    # TopoFit surfaces are closed, so there are no border edges to protect, and finding them takes a second.
     return 0.5 * sum(
-        surface.smooth_laplacian(array=surface.curvature().H, n_iter=n_iter) for surface in (hemi.white, hemi.pial)
+        surface.smooth_laplacian(array=surface.curvature().H, n_iter=n_iter, protect_border_edges=False)
+        for surface in (hemi.white, hemi.pial)
     )
 
 

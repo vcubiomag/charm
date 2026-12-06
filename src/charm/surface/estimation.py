@@ -42,7 +42,8 @@ def estimate_mni152_to_ras_affine(m2m_dirs: list[SubjectFiles], device: str | to
 
 def _to_surface(s):
     s.to("cpu")
-    return cortech.Surface(s.vertices.squeeze(0).numpy(), s.topology.faces.numpy())
+    # TopoFit deforms its template mesh, so the faces are the template's, which are manifold. Checking takes a second.
+    return cortech.Surface(s.vertices.squeeze(0).numpy(), s.topology.faces.numpy(), check_topology=False)
 
 
 def _to_hemisphere(hemi, surfaces):

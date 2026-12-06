@@ -60,7 +60,9 @@ def spherical_registration(m2m: SubjectFiles, hemi: str):
 
     logger.info(f"Registering sphere ({hemi})")
     start = time.perf_counter()
-    registered = register_sphere(white, sphere, cortech.Surface(fsavg_white, fsavg_faces), fsavg_sphere)
+    # fsaverage is fixed data, and checking its topology takes a second
+    target = cortech.Surface(fsavg_white, fsavg_faces, check_topology=False)
+    registered = register_sphere(white, sphere, target, fsavg_sphere)
     write_gifti_surface(
         cortech.Sphere(registered, white.faces),
         m2m.get_surface(hemi, "sphere.reg"),
@@ -188,7 +190,8 @@ class _HeatDiffusion:
 
 def _sulcal_depth(surface: cortech.Surface, diffusion: _HeatDiffusion, sigma: float) -> np.ndarray:
     """Height of the surface over a smoothed copy of itself, negative in the sulci."""
-    smooth = cortech.Surface(diffusion(surface.vertices, sigma), surface.faces)
+    # The faces of surface, whose topology was checked already
+    smooth = cortech.Surface(diffusion(surface.vertices, sigma), surface.faces, check_topology=False)
     return np.sum((surface.vertices - smooth.vertices) * smooth.vertex_normals(), 1)
 
 
