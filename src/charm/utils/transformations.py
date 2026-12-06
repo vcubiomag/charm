@@ -414,26 +414,41 @@ def resample_vol(vol, affine, target_res, order=1, mode="nearest"):
     corner = -0.5 * np.ones(3)
     offset = affine[:3, :3].dot(corner) - new_affine[:3, :3].dot(corner)
     new_affine[:3, 3] += offset
-    # The voxel coordinates define the center of the voxels
-    offset = (transform - 1) / 2.0
-    output_shape = (vol.shape / transform).astype(int)
-    resampled = np.empty(output_shape, dtype=vol.dtype)
-
-    def resample_slab(start):
-        stop = min(start + 16, output_shape[0])
-        scipy.ndimage.affine_transform(
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=UserWarning)
+        resampled = parallel_affine_transform(
             vol,
             transform,
-            offset=offset + [transform[0] * start, 0, 0],
-            output_shape=(stop - start, *output_shape[1:]),
-            output=resampled[start:stop],
+            # the voxel coordinates define the center of the voxels
+            (transform - 1) / 2.0,
+            (vol.shape / transform).astype(int),
             order=order,
             mode=mode,
         )
 
-    # scipy releases the GIL, and each output voxel depends on its own coordinates only, so slabs run in parallel
-    with warnings.catch_warnings(), ThreadPoolExecutor() as executor:
-        warnings.simplefilter("ignore", category=UserWarning)
-        list(executor.map(resample_slab, range(0, output_shape[0], 16)))
-
     return resampled, new_affine, original_res
+
+
+def parallel_affine_transform(data, matrix, offset, output_shape, **kwargs):
+    """scipy.ndimage.affine_transform of a 3D volume into a new array, in slabs along the first axis that run in
+    parallel. The matrix is 3x3, or the diagonal of one."""
+    matrix = np.asarray(matrix, dtype=float)
+    first_column = matrix[:, 0] if matrix.ndim == 2 else np.array([matrix[0], 0.0, 0.0])
+    output_shape = tuple(int(n) for n in output_shape)
+    output = np.empty(output_shape, dtype=data.dtype)
+
+    def transform_slab(start):
+        stop = min(start + 16, output_shape[0])
+        scipy.ndimage.affine_transform(
+            data,
+            matrix,
+            offset=offset + start * first_column,
+            output_shape=(stop - start, *output_shape[1:]),
+            output=output[start:stop],
+            **kwargs,
+        )
+
+    # scipy releases the GIL, and each output voxel depends on its own coordinates only
+    with ThreadPoolExecutor() as executor:
+        list(executor.map(transform_slab, range(0, output_shape[0], 16)))
+    return output

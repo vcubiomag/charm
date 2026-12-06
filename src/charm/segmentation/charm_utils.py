@@ -3,7 +3,6 @@ import shutil
 import tempfile
 
 import nibabel as nib
-import nibabel.processing
 import numpy as np
 import numpy.typing as npt
 from scipy import ndimage
@@ -34,7 +33,7 @@ from charm.utils.morphology import (
     open_cross,
     open_cube,
 )
-from charm.utils.transformations import resample_vol
+from charm.utils.transformations import parallel_affine_transform, resample_vol
 
 
 def register_atlas_to_input_affine(
@@ -585,10 +584,13 @@ def update_labeling_from_cortical_surfaces(
     # In C order, like the surface masks and the resampled labeling. Mixing orders doubled the time of the relabeling.
     sm_label_data = np.ascontiguousarray(np.asanyarray(sm_label_img.dataobj))
 
-    # The full SAMSEG labeling decides which regions to protect
+    # The full SAMSEG labeling decides which regions to protect. Its labels are stored as floats, and np.isin is
+    # several times faster on integers.
     fs_label_img = nifti.load(m2m.labeling)
-    fs_label_img = nibabel.processing.resample_from_to(fs_label_img, sm_label_img, order=0)
-    fs_label_data = np.asanyarray(fs_label_img.dataobj)
+    to_labeling = np.linalg.inv(fs_label_img.affine) @ sm_label_img.affine
+    fs_label_data = parallel_affine_transform(
+        np.asanyarray(fs_label_img.dataobj), to_labeling[:3, :3], to_labeling[:3, 3], sm_label_img.shape, order=0
+    ).astype(np.uint16)
 
     white = load_subject_surfaces(m2m, "white")
     white = white["lh"].join_mesh(white["rh"])
