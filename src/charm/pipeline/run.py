@@ -10,6 +10,7 @@ from pathlib import Path
 import nibabel as nib
 import numpy as np
 import numpy.typing as npt
+from threadpoolctl import threadpool_limits
 
 from charm import __version__
 from charm.logging import (
@@ -106,7 +107,7 @@ def run(
     os.makedirs(subject_dir, exist_ok=True)
     sub_files = SubjectFiles(subpath=str(subject_dir))
 
-    with log_to_file(sub_files.charm_log), log_uncaught_exceptions():
+    with log_to_file(sub_files.charm_log), log_uncaught_exceptions(), threadpool_limits(_BLAS_THREADS, user_api="blas"):
         start = time.perf_counter()
         logger.info(f"charm version {__version__}")
         logger.info(f"charm run started: {time.asctime()}")
@@ -170,13 +171,25 @@ def run(
         logger.info(f"Total running time: {format_time(time.perf_counter() - start)}")
 
 
+# OpenBLAS's idle threads spin, which slowed gems and the single-threaded NumPy code between the products by up to 40%,
+# and the products gain nothing from more threads. With one thread OpenBLAS takes another code path, which rounds
+# differently and changes the segmentation.
+_BLAS_THREADS = 2
+
+
 @contextlib.contextmanager
 def _stage_worker(sub_files, is_needed):
     if not is_needed:
         yield None
         return
-    with WorkerProcess(_preload, stage_initializer, (sub_files.charm_log, console_logging_enabled())) as worker:
+    with WorkerProcess(_preload, _stage_initializer, (sub_files.charm_log, console_logging_enabled())) as worker:
         yield worker
+
+
+def _stage_initializer(log_file, console):
+    stage_initializer(log_file, console)
+    # Unpickling this function imports this module, which loads NumPy's and SciPy's OpenBLAS for the limit to apply to
+    threadpool_limits(_BLAS_THREADS, user_api="blas")
 
 
 def _preload():
