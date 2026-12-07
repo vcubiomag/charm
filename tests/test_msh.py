@@ -317,9 +317,9 @@ class TestMsh:
                 dtype=float,
             )
         )
-        angles = msh.triangle_angles()
-        assert np.allclose(angles[:3], [90, 30, 60])
-        assert np.allclose(angles[3:], [90, 60, 30])
+        angles = np.rad2deg(msh.triangle_angles())
+        assert np.allclose(angles[:2], [90, 30, 60])
+        assert np.allclose(angles[2:], [90, 60, 30])
 
     def test_curvature(self, sphere3_msh):
         # https://computergraphics.stackexchange.com/a/1721

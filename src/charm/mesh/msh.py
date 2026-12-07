@@ -520,30 +520,20 @@ class Msh:
         return vol
 
     def triangle_angles(self):
-        """Calculates the angles of the mesh triangles
-
-        Returns
-        --------
-        triangle_angles: ElementData
-            The three angles of each triangle in degrees, nan at other elements
-        """
-        tr_indexes = self.elm.triangles
-        node_tr = self.nodes[self.elm[tr_indexes, :3]]
+        """The three angles of each triangle in radians, as an (n_triangles, 3) array."""
+        node_tr = self.nodes[self.elm[self.elm.triangles, :3]]
         a = np.linalg.norm(node_tr[:, 1] - node_tr[:, 0], axis=1)
         b = np.linalg.norm(node_tr[:, 2] - node_tr[:, 0], axis=1)
         c = np.linalg.norm(node_tr[:, 2] - node_tr[:, 1], axis=1)
-        cos_angles = np.vstack(
+        cos_angles = np.stack(
             [
                 (a**2 + b**2 - c**2) / (2 * a * b),
                 (a**2 + c**2 - b**2) / (2 * a * c),
                 (b**2 + c**2 - a**2) / (2 * b * c),
-            ]
-        ).T
-        angles = np.rad2deg(np.arccos(cos_angles))
-
-        angle_field = ElementData(np.full((self.elm.nr, 3), np.nan), "triangle_angles")
-        angle_field[tr_indexes] = angles
-        return angle_field
+            ],
+            axis=1,
+        )
+        return np.arccos(cos_angles)
 
     def nodes_areas(self):
         """Areas for all nodes in a surface
@@ -586,15 +576,11 @@ class Msh:
         https://computergraphics.stackexchange.com/a/1721
         """
         nodes_areas = self.nodes_areas()
-        triangles_angles = np.deg2rad(np.nan_to_num(self.triangle_angles()[self.elm.triangles]))
-        triangle_nodes = self.elm[self.elm.triangles] - 1
-        triangle_nodes = triangle_nodes[:, :3]
+        # A triangle without an area has no angles
+        triangles_angles = np.nan_to_num(self.triangle_angles())
+        triangle_nodes = self.elm[self.elm.triangles, :3] - 1
         node_angles = np.bincount(triangle_nodes.reshape(-1), triangles_angles.reshape(-1), self.nodes.nr)
-        idx = nodes_areas == 0
-        nodes_areas[idx] = 0.1
-        gaussian_curvature = (2 * np.pi - node_angles) / nodes_areas
-        gaussian_curvature[idx] = 0
-        return gaussian_curvature
+        return np.divide(2 * np.pi - node_angles, nodes_areas, out=np.zeros_like(nodes_areas), where=nodes_areas != 0)
 
     def fix_th_node_ordering(self):
         """Fixes the node ordering of tetrahedra in-place"""
