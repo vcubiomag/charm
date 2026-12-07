@@ -32,8 +32,8 @@ from charm.utils.csv_reader import read_csv_positions, write_csv_positions
 
 def apply_affine(affine, points):
     """The (n, 3) points transformed by a 4x4 affine."""
-    # Not as a matrix product. OpenBLAS runs one with this many rows on every thread, which takes twice the time and
-    # leaves the process with buffers of several times the size of the points.
+    # Not as a matrix product. OpenBLAS runs one with this many rows on every thread, which leaves the process with
+    # buffers of several times the size of the points. This costs a few milliseconds per million points instead.
     return np.einsum("ij,nj->ni", affine[:3, :3], points) + affine[:3, 3]
 
 
