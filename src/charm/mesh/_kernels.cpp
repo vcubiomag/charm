@@ -152,18 +152,15 @@ nb::ndarray<nb::numpy, double> InterpGrid(const Vector<std::int64_t> &numberOfVo
 
 // Matches up the faces of tetrahedra, numbering the distinct ones in the lexicographic order of their sorted nodes. The
 // faces of a tetrahedron are in the order (0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3). Returns the distinct face of each
-// face of each tetrahedron, the neighbor across it (-1 for none), and for each distinct face its nodes as its first
-// tetrahedron has them, its nodes sorted, and its tetrahedra (the second -1 for none).
+// face of each tetrahedron, the neighbor across it (-1 for none), and the sorted nodes of each distinct face.
 template <typename T>
-std::tuple<nb::ndarray<nb::numpy, std::int64_t>, nb::ndarray<nb::numpy, std::int64_t>, nb::ndarray<nb::numpy, T>,
-           nb::ndarray<nb::numpy, T>, nb::ndarray<nb::numpy, std::int64_t>>
+std::tuple<nb::ndarray<nb::numpy, std::int64_t>, nb::ndarray<nb::numpy, std::int64_t>, nb::ndarray<nb::numpy, T>>
 TetrahedraFaces(const nb::ndarray<const T, nb::shape<-1, 4>, nb::c_contig, nb::device::cpu> &tetrahedra) {
     constexpr int kLocal[4][3] = {{0, 2, 1}, {0, 1, 3}, {0, 3, 2}, {1, 2, 3}};
     const size_t count = tetrahedra.shape(0);
     const size_t positions = 4 * count;
     Buffer<std::int64_t> faceAt(Allocate<std::int64_t>(positions)), neighbors(Allocate<std::int64_t>(positions));
-    Buffer<std::int64_t> faceTetrahedra;
-    Buffer<T> faces, sortedFaces;
+    Buffer<T> sortedFaces;
     size_t distinct = 0;
     {
         nb::gil_scoped_release release;
@@ -208,25 +205,16 @@ TetrahedraFaces(const nb::ndarray<const T, nb::shape<-1, 4>, nb::c_contig, nb::d
                 throw std::invalid_argument("a face is in more than two tetrahedra");
             }
         }
-        faceTetrahedra.reset(Allocate<std::int64_t>(2 * distinct));
-        faces.reset(Allocate<T>(3 * distinct));
         sortedFaces.reset(Allocate<T>(3 * distinct));
 
         std::int64_t face = -1;
         for (size_t i = 0; i < positions; i++) {
             const size_t p = entries[i].position;
-            const auto tetrahedron = std::int64_t(p / 4);
             if (startsFace(i)) {
                 face++;
                 const bool shared = i + 1 < positions && !startsFace(i + 1);
-                const std::int64_t other = shared ? std::int64_t(entries[i + 1].position / 4) : -1;
-                faceTetrahedra[2 * face] = tetrahedron;
-                faceTetrahedra[2 * face + 1] = other;
-                neighbors[p] = other;
-                for (int k = 0; k < 3; k++) {
-                    faces[3 * face + k] = nodes[p / 4 * 4 + size_t(kLocal[p % 4][k])];
-                    sortedFaces[3 * face + k] = entries[i].face[k];
-                }
+                neighbors[p] = shared ? std::int64_t(entries[i + 1].position / 4) : -1;
+                std::copy_n(entries[i].face.begin(), 3, sortedFaces.get() + 3 * face);
             } else {
                 neighbors[p] = std::int64_t(entries[i - 1].position / 4);
             }
@@ -234,8 +222,7 @@ TetrahedraFaces(const nb::ndarray<const T, nb::shape<-1, 4>, nb::c_contig, nb::d
         }
     }
     return {OwnedArray(faceAt.release(), {count, 4}), OwnedArray(neighbors.release(), {count, 4}),
-            OwnedArray(faces.release(), {distinct, 3}), OwnedArray(sortedFaces.release(), {distinct, 3}),
-            OwnedArray(faceTetrahedra.release(), {distinct, 2})};
+            OwnedArray(sortedFaces.release(), {distinct, 3})};
 }
 
 template <typename T>
@@ -400,9 +387,8 @@ NB_MODULE(_kernels, m) {
     m.def("tetrahedra_faces", &TetrahedraFaces<std::int64_t>, nb::arg("tetrahedra"),
           "The faces of tetrahedra matched up, the distinct ones numbered in the lexicographic order of their sorted "
           "nodes, with the faces of a tetrahedron in the order (0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3). Returns the "
-          "distinct face of each face of each tetrahedron, the neighbor across it (-1 for none), and for each distinct "
-          "face its nodes as its first tetrahedron has them, its nodes sorted, and its tetrahedra (the second -1 for "
-          "none).");
+          "distinct face of each face of each tetrahedron, the neighbor across it (-1 for none), and the sorted nodes "
+          "of each distinct face.");
     m.def("index_field", &IndexField, nb::arg("field"),
           "The distinct values of a contiguous float32 field in ascending order, and the index of the value of each "
           "voxel among them in the memory layout of the field, as uint8 for at most 256 values and uint16 for at most "

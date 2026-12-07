@@ -13,7 +13,7 @@ import nibabel
 import numpy as np
 
 from charm.mesh.element_tags import ElementTags, ElementTypes
-from charm.mesh.msh import Elements, Msh, Nodes, make_surface_mesh
+from charm.mesh.msh import Msh, make_surface_mesh
 from charm.subject import SURFACE_FILE_NAME_TO_ELEMENT_TAG, SubjectFiles
 
 _NODES_PER_ELEMENT: dict[int, int] = {
@@ -318,62 +318,6 @@ def write_gifti_surface(
         gii.meta["ElementTag"] = int(element_tag)
 
     gii.to_filename(fn)
-
-
-def read_medit(fn):
-    """Read a MEDIT ".mesh" file.
-
-    Parameters
-    -----------
-    fn: str
-        File name
-
-    Returns
-    --------
-    mesh: Msh
-    """
-
-    def next_line(f):
-        # CGAL >= 6 writes "# CGAL::..." comment lines into the file.
-        while line := f.readline():
-            if line.strip() and not line.startswith("#"):
-                return line.strip()
-        return ""
-
-    with open(fn) as f:
-        if not next_line(f).startswith("MeshVersionFormatted"):
-            raise OSError("invalid mesh format")
-        if next_line(f) != "Dimension 3":
-            raise OSError("Can only read 3D meshes")
-        if next_line(f) != "Vertices":
-            raise OSError("invalid mesh format")
-        n_vertices = int(next_line(f))
-        assert n_vertices > 0
-        vertices = np.loadtxt(f, dtype=float, max_rows=n_vertices)[:, :-1]
-        nodes = Nodes(vertices)
-        elm = Elements()
-        while True:
-            element_type = next_line(f)
-            if element_type == "Triangles":
-                elm_type = 2
-            elif element_type == "Tetrahedra":
-                elm_type = 4
-            elif element_type == "End":
-                break
-            else:
-                raise OSError(f"Cant read element type: {element_type}")
-            n_elements = int(next_line(f))
-            elements_tag = np.loadtxt(f, dtype=int, max_rows=n_elements, ndmin=2)
-            elements = elements_tag[:, :-1]
-            tag = elements_tag[:, -1]
-            if elements.shape[1] == 3:
-                elements = np.hstack((elements, -1 * np.ones((n_elements, 1), int)))
-            elm.node_number_list = np.vstack((elm.node_number_list, elements))
-            elm.elm_type = np.hstack((elm.elm_type, elm_type * np.ones(n_elements, int)))
-            elm.tag1 = np.hstack((elm.tag1, tag))
-
-        elm.tag2 = elm.tag1.copy()
-        return Msh(nodes, elm)
 
 
 def load_subject_surfaces(sub_files: SubjectFiles, surface: str) -> dict[str, Msh]:

@@ -275,30 +275,6 @@ class Elements:
         """Element numbers (1, ..., nr)"""
         return np.arange(1, self.nr + 1, dtype="int32")
 
-    def get_faces(self, tetrahedra_indexes=None):
-        """The nodes of each face and the faces of each tetrahedron
-
-        Parameters
-        ----------------
-        tetrahedra_indexes: np.ndarray
-            Tetrahedra to get the faces of (default: all tetrahedra)
-
-        Returns
-        -------------
-        faces: np.ndarray
-            List of nodes in faces, in arbitrary order
-        th_faces: np.ndarray
-            List of faces in each tetrahedra, starts at 0, order=((0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3))
-        face_adjacency_list: np.ndarray
-            List of tetrahedron adjacent to each face, filled with -1 if a face is in a
-            single tetrahedron. Not in the normal element ordering, but only in the order
-            the tetrahedra are presented
-        """
-        if tetrahedra_indexes is None:
-            tetrahedra_indexes = self.tetrahedra
-        th_faces, _neighbors, faces, _sorted_faces, face_adjacency_list = _tetrahedra_faces(self[tetrahedra_indexes])
-        return faces, th_faces, face_adjacency_list
-
     def tet_faces_and_neighbors(self):
         """reconstructs the triangle faces of the tetrahedra for further use
             by Msh.reconstruct_unique_surface() and during mesh despiking
@@ -319,7 +295,7 @@ class Elements:
         """
         assert np.all(self.get_tetrahedra())
 
-        th_faces, adj_th, _faces, faces, _tetrahedra = _tetrahedra_faces(self.node_number_list)
+        th_faces, adj_th, faces = _tetrahedra_faces(self.node_number_list)
         faces -= 1
         return faces, th_faces, adj_th
 
@@ -751,13 +727,6 @@ class Msh:
         switch[switch] = _compute_signed_tetrahedra_volume(th) < 0
         self.elm.node_number_list[switch, :2] = self.elm.node_number_list[switch][:, [1, 0]]
 
-    def fix_tr_node_ordering(self):
-        """Fixes the node ordering of the triangles in-place"""
-        corresponding = self.find_corresponding_tetrahedra()
-        triangles = self.elm.get_triangles(return_indices=True)
-        has_tetrahedron = corresponding != -1
-        self._point_triangles_away(triangles[has_tetrahedron], corresponding[has_tetrahedron] - 1)
-
     def _point_triangles_away(self, triangles, tetrahedra):
         """Orders the nodes of each triangle so that its normal points away from the center of its tetrahedron, in
         place. Both are given as zero-based element indices."""
@@ -784,91 +753,6 @@ class Msh:
         self.elm.node_number_list = rel[self.elm.node_number_list]
         self.elm.node_number_list[is_padding] = -1
         self.elm.node_number_list[self.elm.get_triangles(), 3] = -1
-
-    def find_corresponding_tetrahedra(self):
-        """Finds the tetrahedra corresponding to each triangle
-
-        Returns
-        ---------
-        corresponding_th_indices: ndarray of ints
-           Element number (1-based) of the tetrahedron of each triangle, -1 if there is none
-        """
-        tr_tags = np.unique(self.elm.tag1[self.elm.get_triangles()])
-        corresponding_th_indices = -np.ones(len(self.elm.triangles), dtype=int)
-        for t in tr_tags:
-            th_of_interest = self.elm.get_tetrahedra([t, t - ElementTags.TH_SURFACE_START], return_indices=True)
-            if len(th_of_interest) == 0:
-                continue
-            tr_of_interest = self.elm.get_triangles(t, return_indices=True)
-
-            th = self.elm.node_number_list[th_of_interest]
-            faces = th[:, [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]].reshape(-1, 3)
-            faces_hash_array = _hash_rows(faces)
-
-            tr = self.elm.node_number_list[tr_of_interest, :3]
-            tr_hash_array = _hash_rows(tr)
-            faces_argsort = faces_hash_array.argsort()
-            faces_hash_array = faces_hash_array[faces_argsort]
-            tr_search = np.searchsorted(faces_hash_array, tr_hash_array)
-            tr_search[tr_search == len(faces_hash_array)] = 0
-            has_tetra = faces_hash_array[tr_search] == tr_hash_array
-            index = faces_argsort[tr_search[has_tetra]] // 4
-
-            position = np.searchsorted(self.elm.triangles, self.elm.elm_number[tr_of_interest[has_tetra]])
-            corresponding_th_indices[position] = self.elm.elm_number[th_of_interest[index]]
-
-        if np.any(corresponding_th_indices == -1):
-            # Match the rest to outer boundary faces of any tag, leaving out "air" tetrahedra (tag1 = -1)
-            idx_th_all = self.elm.get_tetrahedra(-1, invert_tags=True, return_indices=True)
-            th = self.elm.node_number_list[idx_th_all]
-            faces = th[:, [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]].reshape(-1, 3)
-            faces_hash_array = _hash_rows(faces)
-            # Faces in a single tetrahedron are on the outer boundary
-            faces_hash_array, idx_fc, counts = np.unique(faces_hash_array, return_index=True, return_counts=True)
-            faces_hash_array = faces_hash_array[counts == 1]
-            idx_fc = idx_fc[counts == 1]
-
-            tr_of_interest = self.elm.triangles[corresponding_th_indices == -1] - 1
-            tr = self.elm.node_number_list[tr_of_interest, :3]
-            tr_hash_array = _hash_rows(tr)
-            _, idx_tr, idx_th = np.intersect1d(tr_hash_array, faces_hash_array, return_indices=True)
-            idx_tr = tr_of_interest[idx_tr]
-            idx_th = idx_th_all[idx_fc[idx_th] // 4] + 1
-            corresponding_th_indices[idx_tr] = idx_th
-
-        return corresponding_th_indices
-
-    def intersect_segment(self, near, far):
-        """Finds the triangle (if any) that intersects a line segment
-
-        Parameters
-        ------------
-        near: (N, 3) array
-            Start of the line segment
-        far: (N, 3) array
-            end of the line segment
-
-        Returns
-        --------
-        indices: (M, 2) array
-            Pairs of indices with the line segment index and the triangle index
-        intercpt_pos (M, 3) array:
-            Positions where the interceptions occur
-        """
-        if near.ndim == 1:
-            near = near[None, :]
-        if far.ndim == 1:
-            far = far[None, :]
-        if not (near.shape[1] == 3 and far.shape[1] == 3):
-            raise ValueError("near and far poins should be arrays of size (N, 3)")
-
-        indices, points = cgal.segment_triangle_intersection(
-            self.nodes[:], self.elm[self.elm.get_triangles(), :3] - 1, near, far
-        )
-        if len(indices) > 0:
-            indices[:, 1] = self.elm.triangles[indices[:, 1]]
-
-        return indices, points
 
     def intersect_ray(self, points, directions):
         """Finds the triangle (if any) that intersects with the rays starting
@@ -1481,19 +1365,6 @@ def _tetrahedra_faces(th):
         return _kernels.tetrahedra_faces(np.ascontiguousarray(th))
     except ValueError as error:
         raise InvalidMeshError("Found a face with more than 2 adjacent tetrahedra!") from error
-
-
-def _hash_rows(array, mult=1000003, dtype=np.uint64):
-    # Based on CPython's tuple hash
-    mult = dtype(mult)
-    sorted_rows = np.sort(array, axis=1).astype(dtype)
-    hash_array = np.full(array.shape[0], 0x345678, dtype=dtype)
-    for i in reversed(range(array.shape[1])):
-        hash_array = np.bitwise_xor(hash_array, sorted_rows[:, i]) * mult
-        mult += dtype(82520 + i + i)
-    hash_array += dtype(97531)
-    hash_array[hash_array == -1] = np.array(-2).astype(dtype)
-    return hash_array
 
 
 def _fix_indexing_one(index):

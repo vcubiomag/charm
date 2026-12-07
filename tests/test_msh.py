@@ -8,7 +8,7 @@ from scipy.spatial import ConvexHull
 
 from charm.mesh.element_tags import ElementTags, ElementTypes
 from charm.mesh.io import read_gifti_surface, read_msh, write_gifti_surface
-from charm.mesh.msh import ElementData, Elements, Msh, Nodes, _hash_rows
+from charm.mesh.msh import ElementData, Elements, Msh, Nodes
 
 
 @pytest.fixture
@@ -209,20 +209,6 @@ class TestElements:
         elm.node_number_list = np.array([[1, 2, 3, 4], [3, 2, 5, 7], [1, 8, 2, 6]])
         assert np.all(elm[[2, 3]] == np.array([[3, 2, 5, 7], [1, 8, 2, 6]]))
 
-    def test_get_faces(self, sphere3_msh):
-        elm = sphere3_msh.elm
-        faces, th_faces, adjacency_list = elm.get_faces()
-        th = elm[elm.tetrahedra]
-        faces_th = th[:, [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]]
-        assert np.all(faces_th[0] == faces[th_faces[0]])
-        assert np.sum(np.isin(th[adjacency_list[0, 0]], th[adjacency_list[0, 1]])) == 3
-        assert np.any(np.isin(th_faces[0], th_faces[adjacency_list[th_faces[0, 0], 1]]))
-
-        # The orientation might be flipped, so the order is ignored.
-        assert np.all(np.unique(faces_th[-1]) == np.unique(faces[th_faces[-1]]))
-        assert np.sum(np.isin(th[adjacency_list[-1, 0]], th[adjacency_list[-1, 1]])) == 3
-        assert np.any(np.isin(th_faces[-1], th_faces[adjacency_list[th_faces[-1, 0], 1]]))
-
     def test_connected_components_connected_mesh(self, sphere3_msh):
         cc = sphere3_msh.elm.connected_components()
         assert len(cc) == 1
@@ -406,58 +392,6 @@ class TestMsh:
         th = m.nodes[m.elm.node_number_list[m.elm.get_tetrahedra(), :]]
         M = th[:, 1:] - th[:, 0, None]
         assert np.all(np.linalg.det(M) > 0)
-
-    def test_fix_tr_node_ordering_unchanged(self, sphere3_msh):
-        m = copy.deepcopy(sphere3_msh)
-        m.fix_tr_node_ordering()
-        assert np.all(m.elm.node_number_list == sphere3_msh.elm.node_number_list)
-
-    def test_fix_tr_node_ordering_changed(self, sphere3_msh):
-        m = copy.deepcopy(sphere3_msh)
-        tmp = np.copy(m.elm.node_number_list[:, 1])
-        m.elm.node_number_list[:, 1] = m.elm.node_number_list[:, 2]
-        m.elm.node_number_list[:, 2] = tmp
-        m.fix_tr_node_ordering()
-        triangles = m.elm.get_triangles()
-        normal_sphere = m.elements_baricenters().value[triangles]
-        normal_sphere /= np.linalg.norm(normal_sphere, axis=1)[:, None]
-        dotp = np.sum(m.triangle_normals().value[triangles] * normal_sphere, axis=1)
-        assert np.all(dotp > 0.9)
-
-    def test_find_corresponding_tetrahedra(self, sphere3_msh):
-        corrensponding = sphere3_msh.find_corresponding_tetrahedra()
-        bar = sphere3_msh.elements_baricenters()
-        direction = ElementData(bar.value / np.linalg.norm(bar.value, axis=1)[:, None])
-        tr_data = direction[sphere3_msh.elm.triangles]
-        direction[sphere3_msh.elm.triangles] = 0
-        assert np.allclose(direction[corrensponding], tr_data, rtol=1e-1, atol=1e-1)
-
-        corrensponding = sphere3_msh.find_corresponding_tetrahedra()
-        m = sphere3_msh.crop_mesh([3, 4, 5, 1005])
-        corrensponding = m.find_corresponding_tetrahedra()
-        bar = m.elements_baricenters()
-        direction = ElementData(bar.value / np.linalg.norm(bar.value, axis=1)[:, None])
-        tr_data = direction[m.elm.triangles]
-        direction[m.elm.triangles] = 0
-        assert np.allclose(direction[corrensponding], tr_data, rtol=1e-1, atol=1e-1)
-
-    def test_intersect_segment(self, sphere3_msh):
-        m = sphere3_msh.crop_mesh(1005)
-        near = np.array([[120, 19, 32], [89, 142, 65]])
-        far = -near
-        idx, pos = m.intersect_segment(near, far)
-        proj2surf = near / np.linalg.norm(near, axis=1)[:, None] * 95
-        assert np.all(np.linalg.norm(pos[[0, 2], :] + proj2surf, axis=1) < 0.3)
-        assert np.all(np.linalg.norm(pos[[1, 3], :] - proj2surf, axis=1) < 0.3)
-        assert np.all(np.linalg.norm(m.elements_baricenters()[idx[:, 1]] - pos, axis=1) < 3)
-
-    def test_intersect_segment_no_hit(self, sphere3_msh):
-        m = sphere3_msh.crop_mesh(1005)
-        near = np.array([[120, 19, 32], [89, 142, 65]])
-        far = 0.99 * near
-        idx, pos = m.intersect_segment(near, far)
-        assert len(idx) == 0
-        assert len(pos) == 0
 
     def test_intersect_segment_getfarpoint(self):
         vertices = np.array(
@@ -738,13 +672,3 @@ class TestSurfaceIO:
         surf_read = read_gifti_surface("tst.gii")
         os.remove("tst.gii")
         assert np.allclose(surf.nodes[surf.elm[:, :3]], surf_read.nodes[surf_read.elm[:, :3]])
-
-
-class TestHashing:
-    def test_collisions(self):
-        np.random.seed(0)
-        array = np.random.randint(0, 1_000_000, size=(10_000_000, 3), dtype=np.int32)
-        array = np.unique(array, axis=0)
-        hash_ = _hash_rows(np.array(array))
-        _, count = np.unique(hash_, return_counts=True)
-        assert np.all(count == 1)
