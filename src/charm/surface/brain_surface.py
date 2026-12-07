@@ -16,7 +16,7 @@ def _rasterize_surface(vertices, faces, affine, shape, axis="z"):
         raise ValueError('"axis" should be x, y, or z')
     permutation = permutations[axis]
     vertices_trafo = vertices_trafo[:, permutation]
-    out_shape = np.array(shape, dtype=int)[permutation]
+    out_shape = [shape[axis] for axis in permutation]
 
     grid_points = np.indices(out_shape[:2]).reshape(2, -1).T
     # In the single precision of the intersection, which would otherwise copy them

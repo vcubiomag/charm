@@ -674,9 +674,9 @@ class Msh:
 
         if assume_single_outside_component:
             # The components hold one-based elements
-            largest = max(m.elm.connected_components(f_out_m), key=len)
+            components = m.elm.connected_components(f_out_m)
             f_out_m[:] = False
-            f_out_m[largest - 1] = True
+            f_out_m[components[np.argmax([len(c) for c in components])] - 1] = True
 
             v_out = np.intersect1d(faces[f_out_m], v_out)
             v_in = np.setdiff1d(verts, v_out)
