@@ -351,15 +351,6 @@ class TestMsh:
             rtol=1e-1,
         )
 
-        normals = sphere3_msh.nodes_normals(smooth=3)
-        # high tolerance due to low resolution
-        np.testing.assert_allclose(
-            normals[outer_nodes - 1],
-            sphere3_msh.nodes[outer_nodes] / 95,
-            atol=1e-1,
-            rtol=1e-1,
-        )
-
     def tests_node_area2(self, sphere3_msh):
         areas = sphere3_msh.nodes_areas()
         outer_nodes = np.unique(sphere3_msh.elm.node_number_list[sphere3_msh.elm.get_tags(1005), :3])

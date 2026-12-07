@@ -70,10 +70,15 @@ def one_sphere_image():
     return img, vox2mm, radius_wm, radius_gm, radius_csf
 
 
+def _centers_and_normals(surf):
+    corners = surf.nodes[surf.elm[:, :3]]
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    return corners.mean(axis=1), normals / np.linalg.norm(normals, axis=1)[:, None]
+
+
 class TestSegmentTriangleIntersect:
     def test_segment_triangle_intersect(self, sphere_surf):
-        bar = sphere_surf.elements_baricenters()[:]
-        normals = sphere_surf.triangle_normals()[:]
+        bar, normals = _centers_and_normals(sphere_surf)
         intersect, int_points = brain_surface.segment_triangle_intersect(
             sphere_surf.nodes[:],
             sphere_surf.elm[:, :3] - 1,
@@ -84,8 +89,7 @@ class TestSegmentTriangleIntersect:
         assert np.allclose(int_points, bar)
 
     def test_segment_triangle_no_intersect(self, sphere_surf):
-        bar = sphere_surf.elements_baricenters()[:]
-        normals = sphere_surf.triangle_normals()[:]
+        bar, normals = _centers_and_normals(sphere_surf)
         intersect, _int_points = brain_surface.segment_triangle_intersect(
             sphere_surf.nodes[:],
             sphere_surf.elm[:, :3] - 1,

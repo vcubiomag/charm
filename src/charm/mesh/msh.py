@@ -562,35 +562,6 @@ class Msh:
         angle_field[tr_indexes] = angles
         return angle_field
 
-    def triangle_normals(self, smooth=False):
-        """Calculates the normals of triangles
-
-        Parameters
-        ------------
-        smooth (optional): int
-            Number of smoothing steps to perform. Default: 0
-
-        Returns
-        --------
-        normals: ElementData
-            normals of triangles, zero at the tetrahedra
-        """
-        normals = ElementData(np.zeros((self.elm.nr, 3), dtype=float), "normals")
-        tr_indexes = self.elm.triangles
-        node_tr = self.nodes[self.elm[tr_indexes, :3]]
-        sideA = node_tr[:, 1] - node_tr[:, 0]
-        sideB = node_tr[:, 2] - node_tr[:, 0]
-        n = np.cross(sideA, sideB)
-        normals[tr_indexes] = n / np.linalg.norm(n, axis=1)[:, None]
-        if smooth > 0:
-            normals_nodes = self.nodes_normals(smooth=smooth)
-            tr = self.elm[tr_indexes, :3]
-            n = np.mean(normals_nodes[tr - 1], axis=1)
-            normals[tr_indexes] = n / np.linalg.norm(n, axis=1)[:, None]
-        elif smooth < 0:
-            raise ValueError("smooth parameter must be >= 0")
-        return normals
-
     def nodes_areas(self):
         """Areas for all nodes in a surface
 
@@ -603,47 +574,20 @@ class Msh:
         triangle_nodes = self.elm[self.elm.triangles, :3] - 1
         return np.bincount(triangle_nodes.reshape(-1), np.repeat(areas / 3.0, 3), self.nodes.nr)
 
-    def nodes_normals(self, triangles=None, smooth=0):
-        """Normals for all nodes in a surface
-
-        Parameters
-        ------------
-        triangles: list of ints
-            List of triangles to be taken into consideration for calculating the normals
-
-        smooth: int (optional)
-            Number of smoothing cycles to perform. Default: 0
-
-        Returns
-        ---------
-        nd: ndarray
-            Normal of each surface node
-        """
-        elements = (self.elm.triangles if triangles is None else triangles) - 1
-        triangle_nodes = self.elm.node_number_list[elements, :3] - 1
-
+    def nodes_normals(self):
+        """The unit normal of each node of a triangle, as the mean of the normals of its triangles weighted by their
+        area. Zero at the other nodes."""
+        triangle_nodes = self.elm.node_number_list[self.elm.triangles - 1, :3] - 1
         node_tr = self.nodes.node_coord[triangle_nodes]
-        sideA = node_tr[:, 1] - node_tr[:, 0]
-        sideB = node_tr[:, 2] - node_tr[:, 0]
-        normals = np.cross(sideA, sideB)
+        normals = np.cross(node_tr[:, 1] - node_tr[:, 0], node_tr[:, 2] - node_tr[:, 0])
 
         nd = np.zeros((self.nodes.nr, 3))
-        for _ in range(smooth + 1):
-            for i in range(3):
-                nd[:, i] = np.bincount(
-                    triangle_nodes.reshape(-1),
-                    np.repeat(normals[:, i], 3),
-                    self.nodes.nr,
-                )
-
-            normals = np.sum(nd[triangle_nodes], axis=1)
-            normals /= np.linalg.norm(normals, axis=1)[:, None]
+        for i in range(3):
+            nd[:, i] = np.bincount(triangle_nodes.reshape(-1), np.repeat(normals[:, i], 3), self.nodes.nr)
 
         is_node = np.zeros(self.nodes.nr, dtype=bool)
         is_node[triangle_nodes] = True
-        nodes = np.flatnonzero(is_node)
-        nd[nodes] = nd[nodes] / np.linalg.norm(nd[nodes], axis=1)[:, None]
-
+        nd[is_node] /= np.linalg.norm(nd[is_node], axis=1)[:, None]
         return nd
 
     def gaussian_curvature(self):
@@ -1167,13 +1111,10 @@ class ElementData:
         return image
 
 
-def element_grid_coordinates(mesh, shape, affine, tetrahedra=None):
-    """The coordinates (3, n) of the baricenters of the elements in a grid of the given shape, for interpolating with
-    scipy.ndimage.map_coordinates. Only of the tetrahedra with the given zero-based element indices, if any."""
-    if tetrahedra is None:
-        bar = mesh.elements_baricenters().value.T
-    else:
-        bar = np.average(mesh.nodes.node_coord[mesh.elm.node_number_list[tetrahedra] - 1], axis=1).T
+def element_grid_coordinates(mesh, shape, affine, tetrahedra):
+    """The coordinates (3, n) of the baricenters of the tetrahedra with the given zero-based element indices in a grid
+    of the given shape, for interpolating with scipy.ndimage.map_coordinates."""
+    bar = np.average(mesh.nodes.node_coord[mesh.elm.node_number_list[tetrahedra] - 1], axis=1).T
     iM = np.linalg.inv(affine)
     coords = iM[:3, :3].dot(bar) + iM[:3, 3, None]
     # Points within half a voxel outside the grid take the edge voxel
