@@ -19,8 +19,11 @@ def _rasterize_surface(vertices, faces, affine, shape, axis="z"):
     out_shape = np.array(shape, dtype=int)[permutation]
 
     grid_points = np.array(np.meshgrid(*[np.arange(n) for n in out_shape[:2]], indexing="ij")).reshape((2, -1)).T
-    grid_points_near = np.hstack([grid_points, np.zeros((len(grid_points), 1))])
-    grid_points_far = np.hstack([grid_points, out_shape[2] * np.ones((len(grid_points), 1))])
+    # In the single precision of the intersection, which would otherwise copy them
+    grid_points_near = np.zeros((len(grid_points), 3), dtype=np.float32)
+    grid_points_near[:, :2] = grid_points
+    grid_points_far = grid_points_near.copy()
+    grid_points_far[:, 2] = out_shape[2]
 
     # Extend the rays when the mesh reaches past the volume, so they still cross
     # the whole mesh.
