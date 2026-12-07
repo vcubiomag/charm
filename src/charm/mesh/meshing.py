@@ -54,49 +54,6 @@ def _index_field(field):
     return field if indexed is None else _IndexedField(*indexed)
 
 
-def _mesh_image(
-    image,
-    voxel_dims,
-    facet_angle,
-    facet_size,
-    facet_distance,
-    cell_radius_edge_ratio,
-    cell_size,
-    do_perturb,
-    do_exude,
-    do_lloyd,
-    relative_error_bound,
-    with_triangles,
-):
-    mesher = cgal.mesh_image_sizing_field if isinstance(cell_size, np.ndarray) else cgal.mesh_image
-    table = {}
-    if isinstance(facet_distance, _IndexedField):
-        table["facet_distance_table"] = facet_distance.values
-        facet_distance = facet_distance.indices
-    nodes, tetrahedra, tetrahedra_tags, triangles, triangle_tags = mesher(
-        np.asfortranarray(image),
-        voxel_dims,
-        facet_angle,
-        facet_size,
-        facet_distance,
-        cell_radius_edge_ratio,
-        cell_size,
-        do_perturb,
-        do_exude,
-        do_lloyd,
-        relative_error_bound=relative_error_bound,
-        with_triangles=with_triangles,
-        **table,
-    )
-    if len(tetrahedra) == 0:
-        raise MeshingError("There was an error while meshing the image")
-
-    elements = Elements(triangles=triangles if len(triangles) else None, tetrahedra=tetrahedra)
-    elements.tag1 = np.concatenate((triangle_tags, tetrahedra_tags))
-    elements.tag2 = elements.tag1.copy()
-    return Msh(Nodes(nodes), elements)
-
-
 def _decompose_affine(affine):
     """Decompose an affine transformation into A = RZS, with R a rotation, Z a
     scaling and S a shearing matrix
@@ -201,35 +158,39 @@ def image2mesh(
     if cell_size is None:
         cell_size = min(voxel_dims)
 
-    sizes = (cell_size, facet_size, facet_distance)
-    is_field = (np.ndarray, _IndexedField)
-    if any(isinstance(size, is_field) for size in sizes):
-        for size in sizes:
-            if isinstance(size, is_field) and size.shape != image.shape:
-                raise ValueError(f"A sizing field has shape {size.shape}, but the image has shape {image.shape}")
-        cell_size, facet_size, facet_distance = (
-            size
-            if isinstance(size, _IndexedField)
-            else np.asarray(size, dtype=np.float32, order="F")
-            if isinstance(size, np.ndarray)
-            else np.full(image.shape, size, dtype=np.float32, order="F")
-            for size in sizes
-        )
+    def field(size):
+        if not isinstance(size, np.ndarray | _IndexedField):
+            return np.full(image.shape, size, dtype=np.float32, order="F")
+        if size.shape != image.shape:
+            raise ValueError(f"A sizing field has shape {size.shape}, but the image has shape {image.shape}")
+        return size if isinstance(size, _IndexedField) else np.asarray(size, dtype=np.float32, order="F")
 
-    mesh = _mesh_image(
-        image,
+    facet_distance = field(facet_distance)
+    facet_distance_table = None
+    if isinstance(facet_distance, _IndexedField):
+        facet_distance_table, facet_distance = facet_distance.values, facet_distance.indices
+    nodes, tetrahedra, tetrahedra_tags, triangles, triangle_tags = cgal.mesh_image(
+        np.asfortranarray(image),
         voxel_dims,
         facet_angle,
-        facet_size,
+        field(facet_size),
         facet_distance,
         cell_radius_edge_ratio,
-        cell_size,
+        field(cell_size),
         do_perturb,
         do_exude,
         do_lloyd,
-        relative_error_bound,
-        with_triangles,
+        facet_distance_table=facet_distance_table,
+        relative_error_bound=relative_error_bound,
+        with_triangles=with_triangles,
     )
+    if len(tetrahedra) == 0:
+        raise MeshingError("There was an error while meshing the image")
+
+    elements = Elements(triangles=triangles if len(triangles) else None, tetrahedra=tetrahedra)
+    elements.tag1 = np.concatenate((triangle_tags, tetrahedra_tags))
+    elements.tag2 = elements.tag1.copy()
+    mesh = Msh(Nodes(nodes), elements)
     mesh.nodes.node_coord = rot.dot(mesh.nodes.node_coord.T).T
     mesh.nodes.node_coord += affine[:3, 3]
     # A reflection flips the orientation of the tetrahedra

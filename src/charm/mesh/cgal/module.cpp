@@ -67,22 +67,9 @@ Mesh ToNumpy(TetMesh &&mesh) {
 }
 
 template <typename T>
-Mesh MeshImage(const Labels<T> &labels, const VoxelDims &voxelDims, float facetAngle, float facetSize, float facetDistance,
-               float cellRadiusEdgeRatio, float cellSize, bool doPerturb, bool doExude, bool doLloyd, double relativeErrorBound,
-               bool withTriangles) {
-    const MeshOptions options{relativeErrorBound, doPerturb, doExude, doLloyd, withTriangles};
-    TetMesh mesh;
-    {
-        nb::gil_scoped_release release;
-        mesh = mesh_image(ToLabelImage(labels, voxelDims), facetAngle, facetSize, facetDistance, cellRadiusEdgeRatio, cellSize, options);
-    }
-    return ToNumpy(std::move(mesh));
-}
-
-template <typename T>
-Mesh MeshImageSizingField(const Labels<T> &labels, const VoxelDims &voxelDims, float facetAngle, const Field &facetSize,
-                          const Field &facetDistance, float cellRadiusEdgeRatio, const Field &cellSize, bool doPerturb, bool doExude,
-                          bool doLloyd, const std::optional<Table> &facetDistanceTable, double relativeErrorBound, bool withTriangles) {
+Mesh MeshImage(const Labels<T> &labels, const VoxelDims &voxelDims, float facetAngle, const Field &facetSize,
+               const Field &facetDistance, float cellRadiusEdgeRatio, const Field &cellSize, bool doPerturb, bool doExude,
+               bool doLloyd, const std::optional<Table> &facetDistanceTable, double relativeErrorBound, bool withTriangles) {
     const SizeField facetSizeField = ToSizeField(facetSize, std::nullopt);
     const SizeField facetDistanceField = ToSizeField(facetDistance, facetDistanceTable);
     const SizeField cellSizeField = ToSizeField(cellSize, std::nullopt);
@@ -90,8 +77,8 @@ Mesh MeshImageSizingField(const Labels<T> &labels, const VoxelDims &voxelDims, f
     TetMesh mesh;
     {
         nb::gil_scoped_release release;
-        mesh = mesh_image_sizing_field(ToLabelImage(labels, voxelDims), facetAngle, facetSizeField, facetDistanceField,
-                                       cellRadiusEdgeRatio, cellSizeField, options);
+        mesh = mesh_image(ToLabelImage(labels, voxelDims), facetAngle, facetSizeField, facetDistanceField,
+                          cellRadiusEdgeRatio, cellSizeField, options);
     }
     return ToNumpy(std::move(mesh));
 }
@@ -119,31 +106,25 @@ std::tuple<nb::ndarray<nb::numpy, std::int64_t>, nb::ndarray<nb::numpy, double>>
     return {ToRows<std::int64_t>(intersections.first, 2), ToRows<double>(intersections.second, 3)};
 }
 
-constexpr const char *kMeshImageDoc =
-    "Tetrahedral mesh of a labeled image, as its nodes, the 1-based nodes of its tetrahedra and their labels, and the "
-    "triangles between different labels and the lower of the two labels, or the only one on the outside. The triangles "
-    "are empty without with_triangles.";
-
 // The arrays have to be Fortran ordered already, as nanobind would copy them without noconvert
 template <typename T>
-void DefineMeshers(nb::module_ &m) {
+void DefineMesher(nb::module_ &m) {
     m.def("mesh_image", &MeshImage<T>, nb::arg("labels").noconvert(), nb::arg("voxel_dims"), nb::arg("facet_angle"),
           nb::arg("facet_size"), nb::arg("facet_distance"), nb::arg("cell_radius_edge_ratio"), nb::arg("cell_size"),
           nb::arg("do_perturb") = false, nb::arg("do_exude") = false, nb::arg("do_lloyd") = false,
-          nb::arg("relative_error_bound") = 1e-10, nb::arg("with_triangles") = true, kMeshImageDoc);
-    m.def("mesh_image_sizing_field", &MeshImageSizingField<T>, nb::arg("labels").noconvert(), nb::arg("voxel_dims"),
-          nb::arg("facet_angle"), nb::arg("facet_size"), nb::arg("facet_distance"), nb::arg("cell_radius_edge_ratio"),
-          nb::arg("cell_size"), nb::arg("do_perturb") = false, nb::arg("do_exude") = false, nb::arg("do_lloyd") = false,
           nb::arg("facet_distance_table") = nb::none(), nb::arg("relative_error_bound") = 1e-10,
           nb::arg("with_triangles") = true,
-          "As mesh_image, with sizes and distances given per voxel. The facet distances may be indices into a table.");
+          "Tetrahedral mesh of a labeled image, as its nodes, the 1-based nodes of its tetrahedra and their labels, and "
+          "the triangles between different labels and the lower of the two labels, or the only one on the outside. The "
+          "triangles are empty without with_triangles. The sizes and distances are given per voxel, and the facet "
+          "distances may be indices into a table.");
 }
 
 } // namespace
 
 NB_MODULE(_cgal, m) {
-    DefineMeshers<std::uint8_t>(m);
-    DefineMeshers<std::uint16_t>(m);
+    DefineMesher<std::uint8_t>(m);
+    DefineMesher<std::uint16_t>(m);
     m.def("segment_triangle_intersection", &SegmentTriangleIntersection, nb::arg("vertices"), nb::arg("faces"),
           nb::arg("segment_start"), nb::arg("segment_end"),
           "The segment and triangle of each intersection between line segments and a triangle mesh, and its position");

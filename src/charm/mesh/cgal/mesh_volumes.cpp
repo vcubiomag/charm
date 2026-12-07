@@ -24,7 +24,6 @@
 namespace {
 
 using K = CGAL::Exact_predicates_inexact_constructions_kernel;
-using FT = K::FT;
 using Point = K::Point_3;
 using Domain = CGAL::Labeled_mesh_domain_3<K>;
 
@@ -229,17 +228,23 @@ TetMesh extract(const C3t3 &c3t3, bool with_triangles) {
   return mesh;
 }
 
-template <typename Size, typename Distance>
-TetMesh mesh(const LabelImage &labels, float facet_angle, const Size &facet_size, const Distance &facet_distance,
-             float cell_radius_edge_ratio, const Size &cell_size, const MeshOptions &options) {
+} // namespace
+
+TetMesh mesh_image(const LabelImage &labels, float facet_angle, const SizeField &facet_size,
+                   const SizeField &facet_distance, float cell_radius_edge_ratio, const SizeField &cell_size,
+                   const MeshOptions &options) {
+  const auto field = [&](const SizeField &values) {
+    return Voxel_field{values,          labels.voxel_dims[0], labels.voxel_dims[1], labels.voxel_dims[2],
+                       labels.shape[0], labels.shape[1],      labels.shape[2]};
+  };
   CGAL::Image_3 image = wrap_image(labels);
 
   CGAL::get_default_random() = CGAL::Random(0);
 
   const Domain domain = Domain::create_labeled_image_mesh_domain(
       image, params::relative_error_bound(options.relative_error_bound));
-  const Criteria criteria(Facet_criteria(facet_angle, facet_size, facet_distance),
-                          Cell_criteria(cell_radius_edge_ratio, cell_size));
+  const Criteria criteria(Facet_criteria(facet_angle, field(facet_size), field(facet_distance)),
+                          Cell_criteria(cell_radius_edge_ratio, field(cell_size)));
 
   C3t3 c3t3 = CGAL::make_mesh_3<C3t3>(domain, criteria, params::no_perturb(), params::no_exude());
 
@@ -254,22 +259,4 @@ TetMesh mesh(const LabelImage &labels, float facet_angle, const Size &facet_size
   if (options.do_exude) CGAL::exude_mesh_3(c3t3);
 
   return extract(c3t3, options.with_triangles);
-}
-
-} // namespace
-
-TetMesh mesh_image(const LabelImage &labels, float facet_angle, float facet_size, float facet_distance,
-                   float cell_radius_edge_ratio, float cell_size, const MeshOptions &options) {
-  return mesh<FT, FT>(labels, facet_angle, facet_size, facet_distance, cell_radius_edge_ratio, cell_size, options);
-}
-
-TetMesh mesh_image_sizing_field(const LabelImage &labels, float facet_angle, const SizeField &facet_size,
-                                const SizeField &facet_distance, float cell_radius_edge_ratio,
-                                const SizeField &cell_size, const MeshOptions &options) {
-  const auto field = [&](const SizeField &values) {
-    return Voxel_field{values,          labels.voxel_dims[0], labels.voxel_dims[1], labels.voxel_dims[2],
-                       labels.shape[0], labels.shape[1],      labels.shape[2]};
-  };
-  return mesh(labels, facet_angle, field(facet_size), field(facet_distance), cell_radius_edge_ratio,
-              field(cell_size), options);
 }

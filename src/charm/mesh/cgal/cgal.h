@@ -44,13 +44,10 @@ struct TetMesh {
   std::vector<std::int32_t> triangle_labels;
 };
 
-TetMesh mesh_image(const LabelImage &labels, float facet_angle, float facet_size, float facet_distance,
-                   float cell_radius_edge_ratio, float cell_size, const MeshOptions &options);
-
 // The sizing fields are Fortran ordered images on the grid of the input image
-TetMesh mesh_image_sizing_field(const LabelImage &labels, float facet_angle, const SizeField &facet_size,
-                                const SizeField &facet_distance, float cell_radius_edge_ratio,
-                                const SizeField &cell_size, const MeshOptions &options);
+TetMesh mesh_image(const LabelImage &labels, float facet_angle, const SizeField &facet_size,
+                   const SizeField &facet_distance, float cell_radius_edge_ratio, const SizeField &cell_size,
+                   const MeshOptions &options);
 
 // For each intersection, the segment and triangle as consecutive entries of the first vector, and its position as
 // three entries of the second
