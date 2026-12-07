@@ -639,8 +639,7 @@ def _smoothed_mean_curvature(hemi, n_iter: int = 10):
 
 def _write_gifti(surface, name, hemi, sub_files):
     tag = ElementTags.from_surface_file_name(name, hemi)
-    filename = sub_files.get_surface_from_element_tag(tag)
-    write_gifti_surface(surface, filename, element_tag=tag)
+    write_gifti_surface(surface, sub_files.get_surface(hemi, name), element_tag=tag)
 
 
 def _write_vertex_data_as_curv(curv, sub_files):

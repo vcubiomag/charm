@@ -1,8 +1,11 @@
+import cortech
+import nibabel
 import numpy as np
 import pytest
 from conftest import TESTDATA
 
-from charm.mesh.io import read_msh, write_msh
+from charm.mesh.element_tags import ElementTags
+from charm.mesh.io import read_msh, write_gifti_surface, write_msh
 from charm.mesh.msh import Elements, Msh, Nodes
 
 
@@ -44,3 +47,17 @@ def test_binary_file_is_unchanged_by_a_round_trip(tmp_path):
     np.testing.assert_array_equal(copy.nodes.node_coord, source.nodes.node_coord)
     np.testing.assert_array_equal(copy.elm.node_number_list, source.elm.node_number_list)
     np.testing.assert_array_equal(copy.elm.tag1, source.elm.tag1)
+
+
+def test_gifti_surface_is_unchanged_by_a_round_trip(tmp_path):
+    skin = read_msh(str(TESTDATA / "sphere3.msh")).crop_mesh(1005)
+    used, faces = np.unique(skin.elm.node_number_list[:, :3] - 1, return_inverse=True)
+    vertices, faces = skin.nodes.node_coord[used], faces.reshape(-1, 3)
+
+    fn = tmp_path / "lh.pial.gii"
+    write_gifti_surface(cortech.Surface(vertices, faces), fn, element_tag=ElementTags.LH_PIAL_SURFACE)
+    copy = cortech.Surface.from_file(fn)
+
+    np.testing.assert_allclose(copy.to_scanner_ras(), vertices, atol=1e-4)
+    np.testing.assert_array_equal(copy.faces, faces)
+    assert int(nibabel.load(fn).meta["ElementTag"]) == ElementTags.LH_PIAL_SURFACE

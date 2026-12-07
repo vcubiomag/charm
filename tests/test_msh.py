@@ -1,5 +1,4 @@
 import copy
-import os
 
 import numpy as np
 import pytest
@@ -7,7 +6,7 @@ from conftest import TESTDATA
 from scipy.spatial import ConvexHull
 
 from charm.mesh.element_tags import ElementTags, ElementTypes
-from charm.mesh.io import read_gifti_surface, read_msh, write_gifti_surface
+from charm.mesh.io import read_msh
 from charm.mesh.msh import ElementData, Elements, Msh, Nodes
 
 
@@ -273,17 +272,6 @@ class TestMsh:
         cropped_mesh = sphere3_msh.crop_mesh(elements=target)
         assert np.allclose(bar, cropped_mesh.elements_baricenters().value)
         assert np.allclose(sphere3_msh.elm.tag1[np.array(target) - 1], cropped_mesh.elm.tag1)
-
-    def test_join_mesh(self, sphere3_msh):
-        m1 = sphere3_msh.crop_mesh([3, 1003])
-        v1 = m1.elements_volumes_and_areas().value.sum()
-        m2 = sphere3_msh.crop_mesh([5, 1005])
-        v2 = m2.elements_volumes_and_areas().value.sum()
-        m = m1.join_mesh(m2)
-        v = m.elements_volumes_and_areas().value.sum()
-        assert m.elm.nr == m1.elm.nr + m2.elm.nr
-        assert m.nodes.nr == m1.nodes.nr + m2.nodes.nr
-        assert np.isclose(v, v1 + v2)
 
     def test_elements_baricenters(self, sphere3_msh):
         baricenters = sphere3_msh.elements_baricenters()
@@ -663,12 +651,3 @@ class TestElmData:
         assert np.isclose(interp[187, 5, 1], 4)
         assert np.isclose(interp[193, 5, 1], 5)
         assert np.isclose(interp[198, 5, 1], 0)
-
-
-class TestSurfaceIO:
-    def test_gifti_io(self, sphere3_msh):
-        surf = sphere3_msh.crop_mesh(1005)
-        write_gifti_surface(surf, "tst.gii")
-        surf_read = read_gifti_surface("tst.gii")
-        os.remove("tst.gii")
-        assert np.allclose(surf.nodes[surf.elm[:, :3]], surf_read.nodes[surf_read.elm[:, :3]])

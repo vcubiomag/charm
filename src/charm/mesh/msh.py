@@ -374,15 +374,6 @@ class Elements:
         return _getitem_one_indexed(self.node_number_list, index)
 
 
-def make_surface_mesh(vertices, faces, tag: int | None = None):
-    """A triangle mesh of the given one-based faces, all tagged with tag if given."""
-    m = Msh(Nodes(vertices), Elements(faces))
-    if tag is not None:
-        m.elm.tag1[:] = tag
-        m.elm.tag2[:] = tag
-    return m
-
-
 class Msh:
     def __init__(
         self,
@@ -502,48 +493,6 @@ class Msh:
         cropped.nodes.node_coord = np.copy(node_coord)
 
         return cropped
-
-    def join_mesh(self, other):
-        """Join the current mesh with another
-
-        Parameters
-        -----------
-        other: charm.mesh.msh.Msh
-            Mesh to be joined
-
-        Returns
-        --------
-        joined: charm.mesh.msh.Msh
-            Mesh with joined nodes and elements
-        """
-        if self.nodes.nr == 0:
-            return copy.deepcopy(other)
-        if other.nodes.nr == 0:
-            return copy.deepcopy(self)
-
-        joined = copy.deepcopy(self)
-        other = copy.deepcopy(other)
-
-        joined.nodes.node_coord = np.vstack([joined.nodes.node_coord, other.nodes.node_coord])
-        other_node_number_list = other.elm.node_number_list + self.nodes.nr
-        joined.elm.node_number_list = np.vstack([joined.elm.node_number_list, other_node_number_list])
-        joined.elm.tag1 = np.hstack([joined.elm.tag1, other.elm.tag1])
-        joined.elm.tag2 = np.hstack([joined.elm.tag2, other.elm.tag2])
-        joined.elm.elm_type = np.hstack([joined.elm.elm_type, other.elm.elm_type])
-        lines = joined.elm.get_type("LINE", return_indices=True)
-        points = joined.elm.get_type("POINT", return_indices=True)
-        triangles = joined.elm.get_triangles(return_indices=True)
-        tetrahedra = joined.elm.get_tetrahedra(return_indices=True)
-        new_elm_order = np.hstack([points, lines, triangles, tetrahedra])
-        joined.elm.node_number_list = joined.elm.node_number_list[new_elm_order]
-        joined.elm.tag1 = joined.elm.tag1[new_elm_order]
-        joined.elm.tag2 = joined.elm.tag2[new_elm_order]
-        joined.elm.elm_type = joined.elm.elm_type[new_elm_order]
-        joined.elm.node_number_list[joined.elm.get_triangles(), 3] = -1
-        joined.elm.node_number_list[joined.elm.get_type("LINE"), 2:] = -1
-        joined.elm.node_number_list[joined.elm.get_type("POINT"), 1:] = -1
-
-        return joined
 
     def elements_baricenters(self):
         """Calculates the baricenter of the elements

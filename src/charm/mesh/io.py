@@ -9,12 +9,10 @@ import struct
 import warnings
 
 import cortech
-import nibabel
 import numpy as np
 
 from charm.mesh.element_tags import ElementTags, ElementTypes
-from charm.mesh.msh import Msh, make_surface_mesh
-from charm.subject import SURFACE_FILE_NAME_TO_ELEMENT_TAG, SubjectFiles
+from charm.mesh.msh import Msh
 
 _NODES_PER_ELEMENT: dict[int, int] = {
     ElementTypes.POINT: 1,
@@ -250,76 +248,10 @@ def write_msh(msh, file_name=None, mode="binary"):
         f.write(b"$EndElements\n")
 
 
-def read_gifti_surface(fn, element_tag: ElementTags | None = None):
-    """Read a gifti surface.
-
-    Parameters
-    -----------
-    fn: str
-        File name
-    element_tag: ElementTags (optional)
-        Tag of the mesh elements. If unset, the tag comes from the "ElementTag" metadata, then from the file name
-        if it is a known surface, and is ElementTags.UNKNOWN_SURFACE otherwise.
-
-    Returns
-    ---------
-    msh: Msh
-        Surface mesh
-    """
-    gii = nibabel.load(fn)
-    if not isinstance(gii, nibabel.gifti.GiftiImage):
-        raise TypeError(f"{fn} is not a GIFTI surface")
-    # The surface only moves the vertices to scanner RAS, and a Msh needn't be manifold. Checking takes a second.
-    surface = cortech.Surface.from_gifti(gii, check_topology=False)
-    surface.to_scanner_ras()
-
-    if element_tag is not None:
-        mesh_element_tag = element_tag
-    elif "ElementTag" in gii.meta:
-        mesh_element_tag = ElementTags(int(gii.meta["ElementTag"]))
-    elif os.path.basename(fn) in SURFACE_FILE_NAME_TO_ELEMENT_TAG:
-        mesh_element_tag = SURFACE_FILE_NAME_TO_ELEMENT_TAG[os.path.basename(fn)]
-    else:
-        mesh_element_tag = ElementTags.UNKNOWN_SURFACE
-
-    return make_surface_mesh(surface.vertices, surface.faces + 1, mesh_element_tag)
-
-
-def write_gifti_surface(
-    surface: cortech.Surface | Msh,
-    fn,
-    element_tag: ElementTags | None = None,
-):
-    """Write a surface as a gifti file.
-
-    Parameters
-    -----------
-    surface: cortech.Surface or Msh
-        Surface to write. Only the triangles of a Msh are written.
-    fn: str
-        File name
-    element_tag: ElementTags (optional)
-        Stored as "ElementTag" metadata
-    """
-    match surface:
-        case Msh():
-            surface = surface.crop_mesh(elm_type=ElementTypes.TRIANGLE)
-            vertices = surface.nodes.node_coord
-            faces = surface.elm.node_number_list[:, :3] - 1
-            surface = cortech.Surface(vertices, faces, space="scanner")
-        case cortech.Surface():
-            pass
-        case _:
-            raise ValueError(f"surface must be an instance of {cortech.Surface} or {Msh} (got {type(surface)})")
+def write_gifti_surface(surface: cortech.Surface, fn, element_tag: ElementTags | None = None):
+    """Write a surface as a gifti file in surface RAS, with element_tag as its "ElementTag" metadata."""
     surface.to_surface_ras()
     gii = surface.as_gifti()
-
     if element_tag is not None:
         gii.meta["ElementTag"] = int(element_tag)
-
     gii.to_filename(fn)
-
-
-def load_subject_surfaces(sub_files: SubjectFiles, surface: str) -> dict[str, Msh]:
-    """Load a surface (e.g., central) of a subject, keyed by hemisphere."""
-    return {h: read_gifti_surface(sub_files.get_surface(h, surface)) for h in sub_files.hemispheres}

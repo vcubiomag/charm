@@ -2,6 +2,7 @@ import os
 import shutil
 import tempfile
 
+import cortech
 import nibabel as nib
 import numpy as np
 import numpy.typing as npt
@@ -9,7 +10,6 @@ from scipy import ndimage
 from scipy.ndimage import gaussian_filter, label
 
 from charm.logging import logger
-from charm.mesh.io import load_subject_surfaces
 from charm.segmentation import gems, segmentation_utils
 from charm.segmentation._sanlm import sanlm
 from charm.segmentation.affine import AffineRegistration, InitializationOptions
@@ -604,12 +604,8 @@ def update_labeling_from_cortical_surfaces(
         np.asanyarray(fs_label_img.dataobj), to_labeling[:3, :3], to_labeling[:3, 3], sm_label_img.shape, order=0
     ).astype(np.uint16)
 
-    white = load_subject_surfaces(m2m, "white")
-    white = white["lh"].join_mesh(white["rh"])
-    white_surf_mask = mask_from_surface(white.nodes[:], white.elm[:, :3] - 1, sm_label_img.affine, sm_label_img.shape)
-    pial = load_subject_surfaces(m2m, "pial")
-    pial = pial["lh"].join_mesh(pial["rh"])
-    pial_surf_mask = mask_from_surface(pial.nodes[:], pial.elm[:, :3] - 1, sm_label_img.affine, sm_label_img.shape)
+    white_surf_mask = mask_from_surface(*_load_cortical_surface(m2m, "white"), sm_label_img.affine, sm_label_img.shape)
+    pial_surf_mask = mask_from_surface(*_load_cortical_surface(m2m, "pial"), sm_label_img.affine, sm_label_img.shape)
 
     sm_label_data = relabel_from_surface_masks(
         sm_label_data,
@@ -622,6 +618,18 @@ def update_labeling_from_cortical_surfaces(
 
     sm_label_img_updated = nib.Nifti1Image(sm_label_data, sm_label_img.affine)
     nifti.save(sm_label_img_updated, m2m.tissue_labeling_upsampled)
+
+
+def _load_cortical_surface(m2m: SubjectFiles, name: str):
+    """The vertices in scanner RAS and the faces of a surface, with both hemispheres joined."""
+    vertices, faces, n_vertices = [], [], 0
+    for hemi in m2m.hemispheres:
+        # Only the arrays are read, and checking the topology takes a second
+        surface = cortech.Surface.from_file(m2m.get_surface(hemi, name), check_topology=False)
+        vertices.append(surface.to_scanner_ras())
+        faces.append(surface.faces + n_vertices)
+        n_vertices += surface.n_vertices
+    return np.concatenate(vertices), np.concatenate(faces)
 
 
 def relabel_from_surface_masks(

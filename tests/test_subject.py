@@ -2,7 +2,6 @@ import os
 
 import pytest
 
-from charm.mesh.element_tags import ElementTags
 from charm.subject import SubjectFiles
 
 
@@ -33,7 +32,6 @@ def test_fnamehead_must_be_msh(tmp_path):
         SubjectFiles(fnamehead=str(tmp_path / "head.nii.gz"))
 
 
-def test_surface_from_element_tag(tmp_path):
+def test_surface_path(tmp_path):
     sf = SubjectFiles(subpath=str(tmp_path / "m2m_ernie"))
-    got = sf.get_surface_from_element_tag(ElementTags.LH_CENTRAL_SURFACE)
-    assert got.name == "lh.central.gii"
+    assert sf.get_surface("lh", "central").name == "lh.central.gii"

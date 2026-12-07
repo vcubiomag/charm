@@ -8,24 +8,8 @@ import os
 import re
 from pathlib import Path
 
-from charm.mesh.element_tags import ElementTags
-
 # The order of this tuple is the hemisphere order used throughout charm.
 HEMISPHERES = ("lh", "rh")
-
-SURFACE_FILE_NAME_TO_ELEMENT_TAG = {
-    "lh.sphere.reg.gii": ElementTags.LH_SPHERE_REG,
-    "lh.sphere.gii": ElementTags.LH_SPHERE,
-    "lh.pial.gii": ElementTags.LH_PIAL_SURFACE,
-    "lh.white.gii": ElementTags.LH_WM_SURFACE,
-    "lh.central.gii": ElementTags.LH_CENTRAL_SURFACE,
-    "rh.sphere.reg.gii": ElementTags.RH_SPHERE_REG,
-    "rh.sphere.gii": ElementTags.RH_SPHERE,
-    "rh.pial.gii": ElementTags.RH_PIAL_SURFACE,
-    "rh.white.gii": ElementTags.RH_WM_SURFACE,
-    "rh.central.gii": ElementTags.RH_CENTRAL_SURFACE,
-}
-ELEMENT_TAG_TO_SURFACE_FILE_NAME = {v: k for k, v in SURFACE_FILE_NAME_TO_ELEMENT_TAG.items()}
 
 
 class SubjectFiles:
@@ -118,9 +102,6 @@ class SubjectFiles:
         self.hemispheres = HEMISPHERES
 
         self.eeg_cap_folder = os.path.join(self.subpath, "eeg_positions")
-
-    def get_surface_from_element_tag(self, element_tag) -> Path:
-        return Path(self.surface_folder) / ELEMENT_TAG_TO_SURFACE_FILE_NAME[element_tag]
 
     def get_surface(self, hemi, surface) -> Path:
         """Path of a surface file, e.g. central, pial, sphere or sphere.reg."""
