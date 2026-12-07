@@ -599,9 +599,9 @@ class Msh:
 
     def fix_th_node_ordering(self):
         """Fixes the node ordering of tetrahedra in-place"""
-        th = self.nodes.node_coord[self.elm.node_number_list[self.elm.get_tetrahedra()] - 1]
-        switch = self.elm.get_tetrahedra()
-        switch[switch] = _compute_signed_tetrahedra_volume(th) < 0
+        tetrahedra = np.flatnonzero(self.elm.get_tetrahedra())
+        corners = self.nodes.node_coord[self.elm.node_number_list[tetrahedra] - 1]
+        switch = tetrahedra[_compute_signed_tetrahedra_volume(corners) < 0]
         self.elm.node_number_list[switch, :2] = self.elm.node_number_list[switch][:, [1, 0]]
 
     def _point_triangles_away(self, triangles, tetrahedra):
@@ -688,11 +688,10 @@ class Msh:
         f_out_m = np.isin(faces, v_out).sum(1) > 1
 
         if assume_single_outside_component:
-            cc = m.elm.connected_components(f_out_m)
-            cc_sorted_idx = np.argsort(list(map(len, cc)))[::-1]
-            # cc is one-based!
-            for c in cc_sorted_idx[1:]:
-                f_out_m[cc[c] - 1] = False
+            # The components hold one-based elements
+            largest = max(m.elm.connected_components(f_out_m), key=len)
+            f_out_m[:] = False
+            f_out_m[largest - 1] = True
 
             v_out = np.intersect1d(faces[f_out_m], v_out)
             v_in = np.setdiff1d(verts, v_out)
@@ -807,9 +806,9 @@ class Msh:
                 ElementTags.MUSCLE,
                 ElementTags.SCALP,
             )
-        hierarchy = np.asarray(hierarchy)
-        if np.any(hierarchy > ElementTags.TH_SURFACE_START):
-            hierarchy -= ElementTags.TH_SURFACE_START
+        # A copy, as the tags of surfaces are mapped to those of their volumes
+        hierarchy = np.array(hierarchy)
+        hierarchy[hierarchy > ElementTags.TH_SURFACE_START] -= ElementTags.TH_SURFACE_START
 
         if (add_outer_as is not None) and (add_outer_as > ElementTags.TH_SURFACE_START):
             add_outer_as -= ElementTags.TH_SURFACE_START
@@ -817,21 +816,20 @@ class Msh:
         if (faces is None) or (idx_tet_faces is None) or (adj_tets is None):
             faces, idx_tet_faces, adj_tets = self.elm.tet_faces_and_neighbors()
 
-        tag = copy.copy(self.elm.tag1)
+        tag = self.elm.tag1
 
-        adj_labels = tag[adj_tets]
-        adj_labels[adj_tets == -1] = -1  # -1 indicates "air"
-        adj_diff = adj_labels - tag.reshape((len(tag), 1)) != 0
+        # The -1 of a missing neighbor indexes the appended label, the -1 of "air"
+        adj_labels = np.append(tag, -1)[adj_tets]
+        adj_diff = adj_labels != tag[:, None]
         adj_diff[tag == -1] = False  # do not add triangles for "air" tetrahedra
 
         # Renumber the tags by hierarchy so that the smallest one wins on each face
-        hierarchy = np.asarray(hierarchy)
         if add_outer_as is not None:
             hierarchy = np.append(-1, hierarchy)
-        hierarchy = np.append(hierarchy, np.setdiff1d(np.unique(tag), hierarchy))
+        hierarchy = np.append(hierarchy, np.setdiff1d(tag, hierarchy))
 
         map_old_new = np.zeros(np.max(hierarchy) + 2, dtype=int)
-        map_old_new[hierarchy] = np.arange(len(hierarchy)) + 1
+        map_old_new[hierarchy] = np.arange(1, len(hierarchy) + 1)
         tag = map_old_new[tag]
 
         tetrahedra, local_faces = np.nonzero(adj_diff)
