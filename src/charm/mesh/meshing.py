@@ -190,9 +190,7 @@ def image2mesh(
     elements = Elements(triangles=triangles if len(triangles) else None, tetrahedra=tetrahedra)
     elements.tag1 = np.concatenate((triangle_tags, tetrahedra_tags))
     elements.tag2 = elements.tag1.copy()
-    mesh = Msh(Nodes(nodes), elements)
-    mesh.nodes.node_coord = rot.dot(mesh.nodes.node_coord.T).T
-    mesh.nodes.node_coord += affine[:3, 3]
+    mesh = Msh(Nodes(nodes @ rot.T + affine[:3, 3]), elements)
     # A reflection flips the orientation of the tetrahedra
     if np.linalg.det(rot) < 0:
         mesh.elm.node_number_list = mesh.elm.node_number_list[:, [1, 0, 2, 3]]

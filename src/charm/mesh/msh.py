@@ -1054,14 +1054,10 @@ class ElementData:
         if not tetrahedra.any():
             raise InvalidMeshError("Mesh has no volume elements")
 
-        nd = np.hstack([msh.nodes.node_coord, np.ones((msh.nodes.nr, 1))])
-        inv_affine = np.linalg.inv(affine)
-        nd = inv_affine.dot(nd.T).T[:, :3]
-
         image = _kernels.interp_grid(
             np.array(n_voxels, dtype=int),
             self.value.reshape(self.nr, -1)[tetrahedra].astype(float),
-            np.ascontiguousarray(nd, dtype=float),
+            nibabel.affines.apply_affine(np.linalg.inv(affine), msh.nodes.node_coord),
             (msh.elm.node_number_list[tetrahedra] - 1).astype(int),
         )
         image = image.astype(self.value.dtype)
@@ -1073,15 +1069,13 @@ class ElementData:
 def element_grid_coordinates(mesh, shape, affine, tetrahedra):
     """The coordinates (3, n) of the baricenters of the tetrahedra with the given zero-based element indices in a grid
     of the given shape, for interpolating with scipy.ndimage.map_coordinates."""
-    bar = np.average(mesh.nodes.node_coord[mesh.elm.node_number_list[tetrahedra] - 1], axis=1).T
+    bar = np.mean(mesh.nodes.node_coord[mesh.elm.node_number_list[tetrahedra] - 1], axis=1).T
     iM = np.linalg.inv(affine)
-    coords = iM[:3, :3].dot(bar) + iM[:3, 3, None]
+    coords = iM[:3, :3] @ bar + iM[:3, 3, None]
     # Points within half a voxel outside the grid take the edge voxel
-    for i in range(3):
-        s = shape[i]
-        coords[i, (coords[i, :] > -0.5) * (coords[i, :] < 0)] = 0.0
-        coords[i, (coords[i, :] > s - 1) * (coords[i, :] < s - 0.5)] = s - 1
-    return coords
+    last = np.array(shape)[:, None] - 1
+    coords[(coords > -0.5) & (coords < 0)] = 0
+    return np.where((coords > last) & (coords < last + 0.5), last, coords)
 
 
 def node_adjacency(faces, nr_nodes):

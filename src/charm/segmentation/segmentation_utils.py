@@ -237,23 +237,21 @@ def save_warp_field(template_name, warp_to_mni, warp_from_mni, model):
     # Rasterize the deformed positions over the undeformed mesh, which lies on the template grid
     mesh = ProbabilisticAtlas().get_mesh(specification.atlas_file_name, k=specification.k)
     template_positions = mesh.points
-    coordmap_template = mesh.rasterize_values(template.shape[:3], _transform_points(image.affine, positions))
+    coordmap_template = mesh.rasterize_values(template.shape[:3], nib.affines.apply_affine(image.affine, positions))
     nifti.save(nib.Nifti1Image(coordmap_template, template.affine), warp_to_mni)
 
     coordmap_image = _deformed_mesh(model, transform).rasterize_values(
-        model.image_buffers.shape[0:-1], _transform_points(template.affine, template_positions)
+        model.image_buffers.shape[0:-1], nib.affines.apply_affine(template.affine, template_positions)
     )
     uncropped_warp = np.zeros(image.shape[:3] + (3,), dtype=np.float32, order="F")
     uncropped_warp[model.cropping] = coordmap_image
     nifti.save(nib.Nifti1Image(uncropped_warp, image.affine), warp_from_mni)
 
 
-def _transform_points(matrix, points):
-    return points @ matrix[:3, :3].T + matrix[:3, 3]
-
-
-def _masked_voxels(buffers, mask):
-    # Voxels are walked in F order, the order of the rasterized volumes
+def masked_voxels(buffers, mask):
+    """The F-order indices of the voxels of the mask, and the (voxels x contrasts) values of the buffers there."""
+    # F order is the order of the rasterized and bias field volumes. Indexing the buffers with the mask itself would
+    # walk them in C order, against their memory layout.
     voxels = np.flatnonzero(mask.ravel(order="F"))
     return voxels, np.ascontiguousarray(buffers.reshape(-1, buffers.shape[-1], order="F")[voxels])
 
