@@ -447,7 +447,7 @@ class Msh:
         if tags is None and elm_type is None and nodes is None and elements is None:
             raise ValueError("At least one type of crop must be specified")
 
-        elm_keep = np.zeros((self.elm.nr,), dtype=bool)
+        elm_keep = np.zeros(self.elm.nr, dtype=bool)
 
         if tags is not None:
             elm_keep |= np.isin(self.elm.tag1, tags)
@@ -459,35 +459,23 @@ class Msh:
             elm_keep |= np.any(np.isin(self.elm.node_number_list, nodes), axis=1)
 
         if elements is not None:
-            elm_keep |= np.isin(self.elm.elm_number, elements)
+            elm_keep[np.asarray(elements) - 1] = True
 
         if not np.any(elm_keep):
             raise ValueError("Could not find any element to crop!")
 
-        idx = np.where(elm_keep)[0]
-        kept_nodes = self.elm.node_number_list[idx]
+        kept_nodes = self.elm.node_number_list[elm_keep]
         is_used = np.zeros(self.nodes.nr + 1, dtype=bool)
         is_used[kept_nodes[kept_nodes > 0]] = True
-        unique_nodes = np.flatnonzero(is_used)
-        nr_unique = np.size(unique_nodes)
-
-        nodes_dict = np.zeros(self.nodes.nr + 1, dtype=self.elm.node_number_list.dtype)
-        nodes_dict[unique_nodes] = np.arange(1, 1 + nr_unique, dtype="int32")
-
-        node_number_list = nodes_dict[kept_nodes]
-        node_number_list[kept_nodes == -1] = -1
-
-        node_coord = self.nodes.node_coord[unique_nodes - 1]
+        # The new number of a node is the number of nodes in use up to it
+        new_number = np.cumsum(is_used, dtype=kept_nodes.dtype)
 
         cropped = Msh()
-
-        cropped.elm.tag1 = np.copy(self.elm.tag1[idx])
-        cropped.elm.tag2 = np.copy(self.elm.tag2[idx])
-        cropped.elm.elm_type = np.copy(self.elm.elm_type[idx])
-        cropped.elm.node_number_list = node_number_list
-
-        cropped.nodes.node_coord = np.copy(node_coord)
-
+        cropped.nodes.node_coord = self.nodes.node_coord[is_used[1:]]
+        cropped.elm.node_number_list = np.where(kept_nodes > 0, new_number[kept_nodes], -1)
+        cropped.elm.elm_type = self.elm.elm_type[elm_keep]
+        cropped.elm.tag1 = self.elm.tag1[elm_keep]
+        cropped.elm.tag2 = self.elm.tag2[elm_keep]
         return cropped
 
     def elements_baricenters(self):
