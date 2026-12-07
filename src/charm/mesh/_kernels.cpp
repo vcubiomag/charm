@@ -52,16 +52,16 @@ struct Free {
 template <typename T>
 using Buffer = std::unique_ptr<T[], Free>;
 
-// The field at the voxels inside each tetrahedron, linearly interpolated from its nodes if the field is per node and
-// constant if it's per tetrahedron. Voxels in more than one tetrahedron take the value of the last.
+// The field of each tetrahedron at the voxels inside it. Voxels in more than one tetrahedron take the value of the
+// last.
 nb::ndarray<nb::numpy, double> InterpGrid(const Vector<std::int64_t> &numberOfVoxels, const Matrix<double> &field,
                                           const Matrix<double> &nodes, const Matrix<std::int64_t> &tetrahedra) {
-    if (numberOfVoxels.shape(0) != 3 || nodes.shape(1) != 3 || tetrahedra.shape(1) != 4) {
-        throw nb::value_error("expected 3 voxel counts, 3D nodes and 4 nodes per tetrahedron");
+    if (numberOfVoxels.shape(0) != 3 || nodes.shape(1) != 3 || tetrahedra.shape(1) != 4 ||
+        field.shape(0) != tetrahedra.shape(0)) {
+        throw nb::value_error("expected 3 voxel counts, 3D nodes, 4 nodes per tetrahedron and a field row for each");
     }
     const std::array<Index, 3> size{numberOfVoxels(0), numberOfVoxels(1), numberOfVoxels(2)};
     const Index components = field.shape(1);
-    const bool isNodeData = field.shape(0) == nodes.shape(0);
     const Index numberOfTetrahedra = tetrahedra.shape(0);
     double *image = Allocate<double>(size[0] * size[1] * size[2] * components);
     {
@@ -131,17 +131,7 @@ nb::ndarray<nb::numpy, double> InterpGrid(const Vector<std::int64_t> &numberOfVo
                         if (!(b[2] > -eps && b[3] > -eps)) {
                             continue;
                         }
-                        double *voxel = image + ((x * size[1] + y) * size[2] + z) * components;
-                        for (Index k = 0; k < components; k++) {
-                            if (isNodeData) {
-                                voxel[k] = 0.0;
-                                for (int i = 0; i < 4; i++) {
-                                    voxel[k] += b[i] * field(tetrahedra(t, i), k);
-                                }
-                            } else {
-                                voxel[k] = field(t, k);
-                            }
-                        }
+                        std::copy_n(&field(t, 0), components, image + ((x * size[1] + y) * size[2] + z) * components);
                     }
                 }
             }
@@ -382,7 +372,7 @@ void CreamLayers(Volume<std::uint16_t> labels, Volume<float> size, Volume<float>
 
 NB_MODULE(_kernels, m) {
     m.def("interp_grid", &InterpGrid, nb::arg("n_voxels"), nb::arg("field"), nb::arg("nodes"), nb::arg("tetrahedra"),
-          "A field on the nodes or tetrahedra of a mesh, sampled at the voxels of a grid of the given size");
+          "A field on the tetrahedra of a mesh, sampled at the voxels of a grid of the given size");
     m.def("tetrahedra_faces", &TetrahedraFaces<std::int32_t>, nb::arg("tetrahedra"));
     m.def("tetrahedra_faces", &TetrahedraFaces<std::int64_t>, nb::arg("tetrahedra"),
           "The faces of tetrahedra matched up, the distinct ones numbered in the lexicographic order of their sorted "

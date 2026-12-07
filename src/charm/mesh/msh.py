@@ -1147,26 +1147,19 @@ class ElementData:
             raise ValueError("n_voxels should have length = 3")
         if affine.shape != (4, 4):
             raise ValueError("Affine should be a 4x4 matrix")
-        if len(msh.elm.tetrahedra) == 0:
+        tetrahedra = msh.elm.get_tetrahedra()
+        if not tetrahedra.any():
             raise InvalidMeshError("Mesh has no volume elements")
 
-        msh_th = msh.crop_mesh(elm_type=4)
-        v = np.atleast_2d(self.value)
-        if v.shape[0] < v.shape[1]:
-            v = v.T
-        v = v[msh.elm.get_tetrahedra()]
-
-        nd = np.hstack([msh_th.nodes.node_coord, np.ones((msh_th.nodes.nr, 1))])
+        nd = np.hstack([msh.nodes.node_coord, np.ones((msh.nodes.nr, 1))])
         inv_affine = np.linalg.inv(affine)
         nd = inv_affine.dot(nd.T).T[:, :3]
 
-        image = np.zeros([n_voxels[0], n_voxels[1], n_voxels[2], self.nr_comp], dtype=float)
-        field = v.astype(float)
         image = _kernels.interp_grid(
             np.array(n_voxels, dtype=int),
-            field,
-            nd.astype(float),
-            (msh_th.elm.node_number_list - 1).astype(int),
+            self.value.reshape(self.nr, -1)[tetrahedra].astype(float),
+            np.ascontiguousarray(nd, dtype=float),
+            (msh.elm.node_number_list[tetrahedra] - 1).astype(int),
         )
         image = image.astype(self.value.dtype)
         if self.nr_comp == 1:
