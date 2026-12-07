@@ -1188,103 +1188,6 @@ class Msh:
         # The triangles come before the tetrahedra
         self._point_triangles_away(np.arange(len(idx_tri)), tetrahedra + len(idx_tri))
 
-    def compute_normalized_gamma(
-        self,
-        tags: int | list[int] | tuple | np.ndarray | None = None,
-    ) -> npt.NDArray:
-        """Calculate the (normalized) gamma quality metric of tetrahedra. The
-        equilateral tetrahedron has a value of 1. Other tetrahedra are >1.
-
-        Parameters
-        ----------
-        tags : int | list | tuple | np.ndarray | None
-            Tags of the tetrahedra. Default: all tetrahedra.
-
-        Returns
-        -------
-        gamma : npt.NDArray
-            Array of size (N,) containing the gamma metric. (Where the volume
-            of tetrahedra is negative, this value is nan.)
-
-        References
-        ----------
-        Parthasarathy, V. N., C. M. Graichen, and A. F. Hathaway. "A comparison of
-            tetrahedron quality measures" Finite Elements in Analysis and Design
-            15.3 (1994): 255-261.
-        """
-        mask = self.elm.get_tetrahedra(tags)
-        return _normalized_gamma(
-            np.ascontiguousarray(self.nodes.node_coord, dtype=np.float64),
-            np.ascontiguousarray(self.elm.node_number_list[mask], dtype=np.int32),
-        )
-
-    def smooth_surfaces(self, n_steps, step_size=0.3, tags=None, max_gamma=5):
-        """In-place smoothing of the mesh surfaces using Taubin smoothing,
-            ensures that the tetrahedra quality does not fall below
-            a minimal level. Can still decrease overall tetrahedra quality, though.
-
-        The mesh must have inner triangles.
-
-        Parameters
-        ------------
-        n_steps: int
-            number of smoothing steps to perform
-        step_size (optional): float 0<step_size<1
-            Size of each smoothing step. Default: 0.3
-        tags: (optional) int or list
-            list of tags to be smoothed. Default: all
-        max_gamma: (optional) float
-            Maximum gamma tetrahedron quality metric. Surface nodes are
-            excluded from smoothing when gamma of neighboring tetrahedra
-            would exceed max_gamma otherwise. Default: 5
-            (for gamma metric see Parthasarathy et al., Finite Elements in
-             Analysis and Design, 1994)
-        """
-        assert step_size > 0 and step_size < 1
-        idx = self.elm.get_triangles(tags)
-        nodes_mask = np.zeros(self.nodes.nr, dtype=bool)
-        nodes_mask[self.elm.node_number_list[idx, :3] - 1] = True
-        surf_nodes = np.flatnonzero(nodes_mask)
-
-        adj_tr = node_adjacency(self.elm.node_number_list[self.elm.get_triangles(), :3] - 1, self.nodes.nr)
-        adj_indices = np.ascontiguousarray(adj_tr.indices, np.uint64)
-        adj_indptr = np.ascontiguousarray(adj_tr.indptr, np.uint64)
-        surf_nodes = surf_nodes.astype(np.uint64)
-
-        th = self.elm.node_number_list[self.elm.get_tetrahedra()] - 1
-        th = th[nodes_mask[th].any(axis=1)]
-        tetrahedra = np.ascontiguousarray(th + 1, dtype=np.int32)
-
-        def _get_bad_gamma(gamma, max_gamma):
-            return np.isnan(gamma) + (gamma > max_gamma)
-
-        nodes_coords = np.ascontiguousarray(self.nodes.node_coord, float)
-        gamma = _normalized_gamma(nodes_coords, tetrahedra)
-        n_badgamma = _get_bad_gamma(gamma, max_gamma).sum()
-        for i in range(n_steps):
-            nc_before = nodes_coords.copy()
-            _kernels.gauss_smooth_simple(surf_nodes, nodes_coords, adj_indices, adj_indptr, float(step_size))
-            # Taubin's inflating step, which counters the shrinking of the first
-            _kernels.gauss_smooth_simple(surf_nodes, nodes_coords, adj_indices, adj_indptr, -1.05 * float(step_size))
-            gamma = _normalized_gamma(nodes_coords, tetrahedra)
-
-            # Reverting the bad tetrahedra takes at most 4 iterations. The limit ensures stability.
-            idx_badtet = _get_bad_gamma(gamma, max_gamma)
-            for _ in range(4):
-                if np.sum(idx_badtet) <= n_badgamma:
-                    break
-
-                idx_badnodes = np.zeros(self.nodes.nr, dtype=bool)
-                idx_badnodes[th[idx_badtet]] = True
-                nodes_coords[idx_badnodes] = nc_before[idx_badnodes]
-                gamma = _normalized_gamma(nodes_coords, tetrahedra)
-
-                idx_badtet = _get_bad_gamma(gamma, max_gamma)
-
-            n_badgamma = idx_badtet.sum()
-
-        self.nodes.node_coord = nodes_coords
-
     def split_tets_along_lines(self, lines, do_checks=True):
         """Add a node halfway between each of the given (idx_n1, idx_n2) pairs of nodes in turn,
         splitting the tetrahedra on the line between them. Works in-place.
@@ -1570,13 +1473,6 @@ def node_to_elements(node_list, nr_nodes, nodes=None):
     if positions is not None:
         order = positions[order]
     return ptr, order // node_list.shape[1]
-
-
-def _normalized_gamma(nodes, tetrahedra):
-    """The gamma quality of (n, 4) one-based int32 tetrahedra, 1 for an equilateral one and nan for an inverted one."""
-    equilateral_tetrahedron_value = 8.479670
-    gamma = _kernels.tetrahedra_gamma(nodes, tetrahedra)
-    return np.divide(gamma, equilateral_tetrahedron_value, out=gamma)
 
 
 def _tetrahedra_faces(th):

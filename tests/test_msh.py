@@ -579,51 +579,6 @@ class TestMsh:
         assert np.all(m2_tags == m_tags)
         assert np.all(m2_cts == m_cts)
 
-    def test_compute_normalized_gamma(self):
-        # The same regular tetrahedron with correct and inverted node ordering.
-        v = np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 0.0]])
-        m = Msh(v, {"tetrahedra": np.array([[1, 2, 3, 4], [1, 2, 4, 3]])})
-        assert np.allclose(m.compute_normalized_gamma(), [1.0, np.nan], rtol=1e-3, equal_nan=True)
-
-    def test_smooth_without_th(self, sphere3_msh):
-        mesh = sphere3_msh.crop_mesh(elm_type=2)
-        tr_nodes = np.unique(mesh.elm[mesh.elm.get_tags(1003), :3])
-        mesh.nodes.node_coord[tr_nodes - 1] += np.random.standard_normal((len(tr_nodes), 3)) * 1
-        curvature_before = mesh.gaussian_curvature()[tr_nodes]
-        mesh.smooth_surfaces(10)
-        curvature_after = mesh.gaussian_curvature()[tr_nodes]
-        assert np.std(curvature_after) < np.std(curvature_before)
-
-    def test_smooth_with_tetrahedra(self, sphere3_msh):
-        mesh = copy.deepcopy(sphere3_msh)
-        tr_nodes = np.unique(mesh.elm[mesh.elm.get_tags(1003), :3])
-        mesh.nodes.node_coord[tr_nodes - 1] += np.random.standard_normal((len(tr_nodes), 3)) * 1
-        curvature_before = mesh.gaussian_curvature()[tr_nodes]
-        mesh.smooth_surfaces(10, max_gamma=100)
-        curvature_after = mesh.gaussian_curvature()[tr_nodes]
-        assert np.std(curvature_after) < np.std(curvature_before)
-
-    def test_smooth_with_tag(self, sphere3_msh):
-        mesh = sphere3_msh.crop_mesh(elm_type=2)
-        tr_nodes = np.unique(mesh.elm[mesh.elm.get_tags(1003), :3])
-        mesh.nodes.node_coord[tr_nodes - 1] += np.random.standard_normal((len(tr_nodes), 3)) * 1
-        curvature_before = mesh.gaussian_curvature()
-        mask_nodes = np.zeros(mesh.nodes.nr, dtype=bool)
-        mask_nodes[tr_nodes - 1] = True
-        mesh.smooth_surfaces(10, tags=1003, max_gamma=100)
-        curvature_after = mesh.gaussian_curvature()
-        assert np.std(curvature_after[mask_nodes]) < np.std(curvature_before[mask_nodes])
-        assert np.allclose(curvature_after[~mask_nodes], curvature_before[~mask_nodes])
-
-    def test_smooth_quality(self, sphere3_msh):
-        mesh = copy.deepcopy(sphere3_msh)
-        tr_nodes = np.unique(mesh.elm[mesh.elm.get_tags(1003), :3])
-        mesh.nodes.node_coord[tr_nodes - 1] += np.random.standard_normal((len(tr_nodes), 3)) * 0.1
-        mesh_before = copy.deepcopy(mesh)
-        mesh.smooth_surfaces(10, max_gamma=3)
-        high_q = mesh_before.compute_normalized_gamma() <= 3
-        assert np.all(mesh.compute_normalized_gamma()[high_q] <= 3)
-
     def test_split_tets_along_line(self, sphere3_msh):
         m = sphere3_msh.crop_mesh(elm_type=4)
         n_nodes_pre = m.nodes.nr

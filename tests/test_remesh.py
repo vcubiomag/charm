@@ -26,6 +26,15 @@ def _tissue_volumes(m):
     return {int(t): volumes[tets & (m.elm.tag1 == t)].sum() for t in np.unique(m.elm.tag1[tets])}
 
 
+def _worst_quality(m):
+    """The lowest volume of a tetrahedron relative to a regular one with the same RMS edge length."""
+    corners = m.nodes.node_coord[m.elm.node_number_list[m.elm.elm_type == 4] - 1]
+    edges = corners[:, [0, 0, 0, 1, 1, 2]] - corners[:, [1, 2, 3, 2, 3, 3]]
+    rms_edge = np.sqrt((edges**2).sum(2).mean(1))
+    volumes = np.linalg.det(corners[:, 1:] - corners[:, :1]) / 6
+    return (6 * np.sqrt(2) * volumes / rms_edge**3).min()
+
+
 def _triangle_positions(m):
     tris = m.elm.node_number_list[m.elm.elm_type == 2, :3]
     return m.nodes.node_coord[tris - 1]
@@ -75,7 +84,7 @@ def test_smoothing_moves_the_surfaces_and_keeps_the_tetrahedra_valid(sphere3, ca
     tets = m.elm.elm_type == 4
     assert np.all(m.elements_volumes_and_areas().value[tets] > 0)
     assert np.isclose(sum(_tissue_volumes(m).values()), volume_before, rtol=0.02)
-    assert 1 / m.compute_normalized_gamma().max() > 0.05
+    assert _worst_quality(m) > 0.05
 
 
 def test_remeshing_does_not_depend_on_the_number_of_threads(sphere3):

@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <limits>
 #include <memory>
 #include <new>
 #include <numeric>
@@ -149,63 +148,6 @@ nb::ndarray<nb::numpy, double> InterpGrid(const Vector<std::int64_t> &numberOfVo
         }
     }
     return OwnedArray(image, {size_t(size[0]), size_t(size[1]), size_t(size[2]), size_t(components)});
-}
-
-// One step of moving each surface node towards the mean of its neighbors, in place. Every node moves from where all of
-// them were before the step.
-void GaussSmoothSimple(const Vector<std::uint64_t> &surfaceNodes,
-                       nb::ndarray<double, nb::shape<-1, 3>, nb::c_contig, nb::device::cpu> nodesPosition,
-                       const Vector<std::uint64_t> &adjacencyIndices, const Vector<std::uint64_t> &adjacencyPointers,
-                       double factor) {
-    double *position = nodesPosition.data();
-    const std::uint64_t *indices = adjacencyIndices.data();
-    const std::uint64_t *pointers = adjacencyPointers.data();
-    nb::gil_scoped_release release;
-    const std::vector<double> before(position, position + nodesPosition.size());
-    for (size_t i = 0; i < surfaceNodes.shape(0); i++) {
-        const std::uint64_t n = surfaceNodes(i);
-        double mean[3] = {0.0, 0.0, 0.0};
-        for (std::uint64_t j = pointers[n]; j < pointers[n + 1]; j++) {
-            for (int k = 0; k < 3; k++) {
-                mean[k] += before[3 * indices[j] + k];
-            }
-        }
-        const double count = double(pointers[n + 1] - pointers[n]);
-        for (int k = 0; k < 3; k++) {
-            position[3 * n + k] += factor * (mean[k] / count - before[3 * n + k]);
-        }
-    }
-}
-
-nb::ndarray<nb::numpy, double> TetrahedraGamma(const nb::ndarray<const double, nb::shape<-1, 3>, nb::c_contig, nb::device::cpu> &nodes,
-                                               const nb::ndarray<const std::int32_t, nb::shape<-1, 4>, nb::c_contig, nb::device::cpu> &tetrahedra) {
-    const size_t n = tetrahedra.shape(0);
-    double *gamma = Allocate<double>(n);
-    {
-        nb::gil_scoped_release release;
-        const double *coordinates = nodes.data();
-        for (size_t i = 0; i < n; i++) {
-            const double *p0 = coordinates + 3 * (tetrahedra(i, 0) - 1);
-            const double *p1 = coordinates + 3 * (tetrahedra(i, 1) - 1);
-            const double *p2 = coordinates + 3 * (tetrahedra(i, 2) - 1);
-            const double *p3 = coordinates + 3 * (tetrahedra(i, 3) - 1);
-            const double ax = p1[0] - p0[0], ay = p1[1] - p0[1], az = p1[2] - p0[2];
-            const double bx = p2[0] - p0[0], by = p2[1] - p0[1], bz = p2[2] - p0[2];
-            const double cx = p3[0] - p0[0], cy = p3[1] - p0[1], cz = p3[2] - p0[2];
-            const double volume = (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)) / 6.0;
-            if (volume < 0) {
-                gamma[i] = std::numeric_limits<double>::quiet_NaN();
-                continue;
-            }
-            const double squared = ax * ax + ay * ay + az * az + bx * bx + by * by + bz * bz + cx * cx + cy * cy + cz * cz +
-                                   (bx - ax) * (bx - ax) + (by - ay) * (by - ay) + (bz - az) * (bz - az) + (cx - ax) * (cx - ax) +
-                                   (cy - ay) * (cy - ay) + (cz - az) * (cz - az) + (cx - bx) * (cx - bx) + (cy - by) * (cy - by) +
-                                   (cz - bz) * (cz - bz);
-            const double rms = std::sqrt(squared / 6.0);
-            gamma[i] = rms * rms * rms / volume;
-        }
-    }
-    return OwnedArray(gamma, {n});
 }
 
 // Matches up the faces of tetrahedra, numbering the distinct ones in the lexicographic order of their sorted nodes. The
@@ -454,11 +396,6 @@ void CreamLayers(Volume<std::uint16_t> labels, Volume<float> size, Volume<float>
 NB_MODULE(_kernels, m) {
     m.def("interp_grid", &InterpGrid, nb::arg("n_voxels"), nb::arg("field"), nb::arg("nodes"), nb::arg("tetrahedra"),
           "A field on the nodes or tetrahedra of a mesh, sampled at the voxels of a grid of the given size");
-    m.def("gauss_smooth_simple", &GaussSmoothSimple, nb::arg("surf_nodes"), nb::arg("nodes_pos").noconvert(),
-          nb::arg("adj_indices"), nb::arg("adj_indptr"), nb::arg("factor"), "One step of Gaussian smoothing of the given nodes, in place");
-    m.def("tetrahedra_gamma", &TetrahedraGamma, nb::arg("nodes"), nb::arg("tetrahedra"),
-          "The root mean square edge length cubed over the volume of each tetrahedron given by its one-based nodes, "
-          "nan if the volume is negative");
     m.def("tetrahedra_faces", &TetrahedraFaces<std::int32_t>, nb::arg("tetrahedra"));
     m.def("tetrahedra_faces", &TetrahedraFaces<std::int64_t>, nb::arg("tetrahedra"),
           "The faces of tetrahedra matched up, the distinct ones numbered in the lexicographic order of their sorted "
