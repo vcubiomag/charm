@@ -339,7 +339,7 @@ def crop_vol(vol, affine, mask, thickness_boundary=0):
     cropped_vol = vol[tuple(slice(low, high + 1) for low, high in bound_box)]
 
     new_affine = affine.copy()
-    new_affine[:3, 3] += affine[:3, :3].dot(bound_box[:, 0])
+    new_affine[:3, 3] += affine[:3, :3] @ bound_box[:, 0]
     return cropped_vol, new_affine, bound_box
 
 
@@ -404,19 +404,15 @@ def resample_vol(vol, affine, target_res, order=1, mode="nearest"):
     original_res: 3x1 ndarray
         Resolution of the ORIGINAL image (before resampling)
     """
-    target_res = np.squeeze(target_res)
-    if target_res.ndim == 0:
-        target_res = target_res * np.ones(3)
     original_res = get_vox_size(affine)
 
-    transform = np.squeeze(target_res / original_res)
+    transform = np.ravel(target_res) / original_res
     new_affine = affine.astype(float)
     new_affine[:3, :3] *= transform
     # Keep the outer corner of the volume in place by solving
     # R*(-0.5, -0.5, -0.5) + t  = R'*(-0.5, -0.5, -0.5) + t'
-    corner = -0.5 * np.ones(3)
-    offset = affine[:3, :3].dot(corner) - new_affine[:3, :3].dot(corner)
-    new_affine[:3, 3] += offset
+    corner = np.full(3, -0.5)
+    new_affine[:3, 3] += affine[:3, :3] @ corner - new_affine[:3, :3] @ corner
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=UserWarning)
         resampled = parallel_affine_transform(

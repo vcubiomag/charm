@@ -243,10 +243,7 @@ def post_process_segmentation(
     if debug:
         nifti.save(nib.Nifti1Image(upsampled_tissues, affine_upsampled), before_morpho_name)
 
-    upper_part_im = nib.Nifti1Image(upper_part.astype(np.int16), affine_upsampled)
-    upper_part_im.set_data_dtype(np.int16)
-    nifti.save(upper_part_im, upper_mask)
-    del upper_part_im
+    nifti.save(nib.Nifti1Image(upper_part.astype(np.int16), affine_upsampled), upper_mask)
 
     upsampled_tissues = _morphological_operations(upsampled_tissues, upper_part, tissue_settings["simnibs_tissues"])
     return upsampled_tissues, affine_upsampled

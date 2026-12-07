@@ -157,8 +157,9 @@ def _control_weights(x, control, k=8):
     # Gaussian rather than barycentric interpolation keeps the warp smooth across the control triangles, which the
     # optimizer needs.
     control = control.numpy()
-    spacing = np.median(KDTree(control).query(control, k=2)[0][:, 1])
-    dist, idx = KDTree(control).query(x.numpy(), k=k, workers=torch.get_num_threads())
+    tree = KDTree(control)
+    spacing = np.median(tree.query(control, k=2)[0][:, 1])
+    dist, idx = tree.query(x.numpy(), k=k, workers=torch.get_num_threads())
     weights = np.exp(-0.5 * (dist / spacing) ** 2)
     weights /= weights.sum(1, keepdims=True)
     return torch.tensor(idx), torch.tensor(weights, dtype=torch.float32)

@@ -113,9 +113,7 @@ class ProbabilisticAtlas:
                 block_after = submesh.points
                 positions[mask, :] = block_after
 
-                maximal_deformation = max(
-                    maximal_deformation, np.sqrt(np.max(np.sum((block_after - block_before) ** 2, 1)))
-                )
+                maximal_deformation = max(maximal_deformation, np.linalg.norm(block_after - block_before, axis=1).max())
 
             logger.debug(f"maximalDeformation={maximal_deformation:.4f}")
             if maximal_deformation == 0:
@@ -124,5 +122,5 @@ class ProbabilisticAtlas:
         mesh.points = positions
         cost, _ = calculator.evaluate_mesh_position(mesh)
 
-        maximal_deformation_applied = np.sqrt(np.max(np.sum((positions - positions_before) ** 2, 1)))
+        maximal_deformation_applied = np.linalg.norm(positions - positions_before, axis=1).max()
         return maximal_deformation_applied, cost
