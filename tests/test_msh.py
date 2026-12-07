@@ -244,7 +244,7 @@ class TestElements:
 class TestMsh:
     def test_compact_ordering_elm(self, sphere3_msh):
         m = copy.deepcopy(sphere3_msh)
-        m.elm.node_number_list += 10
+        m.elm.node_number_list[m.elm.node_number_list != -1] += 10
         m.compact_ordering(m.nodes.node_number + 10)
         assert np.all(m.elm.node_number_list == sphere3_msh.elm.node_number_list)
 

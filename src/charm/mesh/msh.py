@@ -121,9 +121,9 @@ class Elements:
     """
 
     def __init__(self, triangles=None, tetrahedra=None, points=None, lines=None):
-        self.elm_type = np.zeros(0, "int8")
-        self.tag1 = np.zeros(0, dtype="int16")
-        self.tag2 = np.zeros(0, dtype="int16")
+        self.elm_type = np.zeros(0, dtype="int32")
+        self.tag1 = np.zeros(0, dtype="int32")
+        self.tag2 = np.zeros(0, dtype="int32")
         self.node_number_list = np.zeros((0, 4), dtype="int32")
 
         if points is not None:
@@ -353,22 +353,18 @@ class Elements:
         if triangles.shape[1] != 3:
             raise ValueError("triangles should be a Nx3 array")
         n_add = triangles.shape[0]
-        try:
-            n_tag = len(tag)
-        except TypeError:
-            tag = int(tag) * np.ones(n_add, dtype=int)
-        else:
-            if n_tag != n_add:
-                raise ValueError("Number of tags show be the same as the number of triangles")
-            tag = np.reshape(tag, n_add)
-            tag = tag.astype(int)
+        if np.ndim(tag) and len(tag) != n_add:
+            raise ValueError("Number of tags should be the same as the number of triangles")
 
-        elm_type = 2 * np.ones(n_add, dtype=int)
-        node_number_list = np.hstack((triangles, -np.ones((n_add, 1), dtype=int)))
-        self.node_number_list = np.vstack((node_number_list, self.node_number_list))
-        self.elm_type = np.hstack((elm_type, self.elm_type))
-        self.tag1 = np.hstack((tag, self.tag1))
-        self.tag2 = np.hstack((tag, self.tag2))
+        # In the types of the arrays they join, which would otherwise all become 64 bit
+        node_number_list = np.full((n_add, 4), -1, dtype=self.node_number_list.dtype)
+        node_number_list[:, :3] = triangles
+        elm_type = np.full(n_add, ElementTypes.TRIANGLE, dtype=self.elm_type.dtype)
+        tag = np.full(n_add, tag, dtype=self.tag1.dtype)
+        self.node_number_list = np.concatenate((node_number_list, self.node_number_list))
+        self.elm_type = np.concatenate((elm_type, self.elm_type))
+        self.tag1 = np.concatenate((tag, self.tag1))
+        self.tag2 = np.concatenate((tag, self.tag2))
 
     def __getitem__(self, index):
         return _getitem_one_indexed(self.node_number_list, index)
@@ -475,7 +471,7 @@ class Msh:
         unique_nodes = np.flatnonzero(is_used)
         nr_unique = np.size(unique_nodes)
 
-        nodes_dict = np.zeros(self.nodes.nr + 1, dtype="int")
+        nodes_dict = np.zeros(self.nodes.nr + 1, dtype=self.elm.node_number_list.dtype)
         nodes_dict[unique_nodes] = np.arange(1, 1 + nr_unique, dtype="int32")
 
         node_number_list = nodes_dict[kept_nodes]
@@ -640,12 +636,11 @@ class Msh:
         node_number: (N_nodes,) ndarray of int
             Node numbers in the original mesh
         """
-        rel = -9999 * np.ones((np.max(node_number) + 1), dtype=int)
-        rel[node_number] = np.arange(1, self.nodes.nr + 1, dtype=int)
+        rel = np.full(np.max(node_number) + 1, -9999, dtype=self.elm.node_number_list.dtype)
+        rel[node_number] = np.arange(1, self.nodes.nr + 1)
         is_padding = self.elm.node_number_list == -1
         self.elm.node_number_list = rel[self.elm.node_number_list]
         self.elm.node_number_list[is_padding] = -1
-        self.elm.node_number_list[self.elm.get_triangles(), 3] = -1
 
     def partition_skin_surface(
         self,
