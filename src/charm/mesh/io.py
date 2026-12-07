@@ -90,9 +90,10 @@ def read_msh(fn):
                 f.seek(-1, 1)
 
         else:
-            rows = np.fromstring(b"".join(itertools.islice(f, node_nr)).decode(), sep=" ").reshape(-1, 4)
+            rows = np.loadtxt(itertools.islice(f, node_nr), ndmin=2)
             node_number = rows[:, 0].astype("int32")
-            node_coord = rows[:, 1:]
+            # A slice would keep the node numbers between the coordinates in memory
+            node_coord = np.ascontiguousarray(rows[:, 1:])
 
         if not np.all(node_number == np.arange(1, node_nr + 1)):
             warnings.warn("Mesh file with discontinuous nodes, things can fail unexpectedly", stacklevel=2)

@@ -1060,7 +1060,7 @@ class ElementData:
             apply_affine(np.linalg.inv(affine), msh.nodes.node_coord),
             (msh.elm.node_number_list[tetrahedra] - 1).astype(int),
         )
-        image = image.astype(self.value.dtype)
+        image = image.astype(self.value.dtype, copy=False)
         if self.nr_comp == 1:
             image = np.squeeze(image, axis=3)
         return image
@@ -1075,7 +1075,8 @@ def element_grid_coordinates(mesh, shape, affine, tetrahedra):
     # Points within half a voxel outside the grid take the edge voxel
     last = np.array(shape)[:, None] - 1
     coords[(coords > -0.5) & (coords < 0)] = 0
-    return np.where((coords > last) & (coords < last + 0.5), last, coords)
+    np.copyto(coords, last, where=(coords > last) & (coords < last + 0.5))
+    return coords
 
 
 def node_adjacency(faces, nr_nodes):

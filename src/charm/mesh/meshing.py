@@ -226,7 +226,8 @@ def _sizing_field_from_thickness(label, thickness, elem_sizes):
     ranges = elem_sizes["standard"]["range"]
     if ranges[0] > ranges[1]:
         raise ValueError("Ranges value should be in format (min, max)")
-    field = np.clip(np.array(slope * thickness, dtype=np.float32, order="F"), *ranges)
+    field = np.multiply(thickness, slope, dtype=np.float32)
+    np.clip(field, *ranges, out=field)
 
     for tissue, sizes in elem_sizes.items():
         if tissue == "standard":

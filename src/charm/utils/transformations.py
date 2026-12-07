@@ -131,7 +131,7 @@ def _interpolate(im_data, coords, intorder, outdim):
         ],
         axis=-1,
     ).reshape(*outdim, im_data.shape[3])
-    return outdata.squeeze() if squeeze else outdata
+    return outdata[..., 0] if squeeze else outdata
 
 
 def nifti_transform(image, warp, ref, out=None, order=1):
