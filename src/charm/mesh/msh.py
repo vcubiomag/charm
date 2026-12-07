@@ -18,7 +18,6 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """
 
-import copy
 import warnings
 
 import cortech
@@ -707,7 +706,7 @@ class Msh:
         label_skin=ElementTags.SCALP_TH_SURFACE,
         label_new=ElementTags.INTERNAL_AIR_TH_SURFACE,
     ):
-        """Relabel the skin in internal air cavities, which marks the valid skin region for TES optimization.
+        """Relabel the skin in internal air cavities, in place, which marks the valid skin region for TES optimization.
 
         Parameters
         ----------
@@ -715,17 +714,10 @@ class Msh:
             Label of skin surface (e.g. 1005) with internal air.
         label_new : int, optional, default: ElementTags.INTERNAL_AIR_TH_SURFACE
             Label of internal skin surface.
-
-        Returns
-        -------
-        m : Msh
-            Mesh with relabeled internal air.
         """
-        m = copy.copy(self)
         _, _, f_in, _ = self.partition_skin_surface(label_skin)
-        m.elm.tag1[f_in - 1] = label_new
-        m.elm.tag2[:] = m.elm.tag1
-        return m
+        self.elm.tag1[f_in - 1] = label_new
+        self.elm.tag2[:] = self.elm.tag1
 
     def project_points_on_surface(
         self,

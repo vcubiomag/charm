@@ -497,7 +497,7 @@ def _create_mesh(sub_files, settings, debug):
         debug_path=sub_files.subpath,
     )
     logger.info("Relabeling internal air boundaries")
-    final_mesh = final_mesh.relabel_internal_air()
+    final_mesh.relabel_internal_air()
 
     logger.info("Writing mesh")
     write_msh(final_mesh, sub_files.fnamehead)
