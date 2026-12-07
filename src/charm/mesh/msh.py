@@ -703,92 +703,6 @@ class Msh:
         self.elm.node_number_list[is_padding] = -1
         self.elm.node_number_list[self.elm.get_triangles(), 3] = -1
 
-    def intersect_ray(self, points, directions):
-        """Finds the triangle (if any) that intersects with the rays starting
-        at points and pointing into directions
-
-        Parameters
-        ------------
-        points: (N, 3) array
-            start points
-        directions: (N, 3) array
-            direction vectors
-
-        Returns
-        --------
-        indices: (M, 2) array
-            Pairs of indices with the points index and the triangle index
-            NOTE: points indices are 0-based, triangle indices are 1-based!
-        intercpt_pos (M, 3) array:
-            Positions where the interceptions occur
-        """
-        if points.ndim == 1:
-            points = points[None, :]
-        if directions.ndim == 1:
-            directions = directions[None, :]
-        if not (points.shape[1] == 3 and directions.shape[1] == 3):
-            raise ValueError("start points and directions should be arrays of size (N, 3)")
-
-        idx, far = self._intersect_segment_getfarpoint(points, directions)
-
-        if len(idx) > 0:
-            indices, intercpt_pos = cgal.segment_triangle_intersection(
-                self.nodes[:],
-                self.elm[self.elm.get_triangles(), :3] - 1,
-                points[idx, :],
-                far,
-            )
-            if len(indices) > 0:
-                indices[:, 1] = self.elm.triangles[indices[:, 1]]
-                indices[:, 0] = idx[indices[:, 0]]
-
-        else:
-            indices = []
-            intercpt_pos = []
-
-        return indices, intercpt_pos
-
-    def _intersect_segment_getfarpoint(self, points, directions):
-        """The indices of the rays that intersect the bounding box of the mesh,
-        and where they leave it.
-
-        Parameters
-        ----------
-        points : array_like Nx3
-            start points
-        directions : array_like Nx3
-            direction vectors.
-
-        Returns
-        -------
-        idx_vec : (N,) array
-            indices of intersecting rays
-        end_points : (N, 3) array
-            end points of the intersecting rays
-        """
-        eps = 0.01
-        low = self.nodes.node_coord.min(axis=0) - eps
-        high = self.nodes.node_coord.max(axis=0) + eps
-
-        has_far = np.zeros(points.shape[0], dtype=bool)
-        scale = np.zeros(points.shape[0])
-
-        for k in range(3):
-            others = [axis for axis in range(3) if axis != k]
-            towards_low = (directions[:, k] < 0) & (points[:, k] > low[k])
-            towards_high = (directions[:, k] > 0) & (points[:, k] < high[k])
-            for leaving, bound in ((towards_low, low[k]), (towards_high, high[k])):
-                s = (bound - points[leaving, k]) / directions[leaving, k]
-                p = points[leaving][:, others] + s[:, None] * directions[leaving][:, others]
-                inside_rect = np.all((p >= low[others]) & (p <= high[others]), axis=1)
-                leaving[leaving] = inside_rect
-                has_far[leaving] = True
-                scale[leaving] = s[inside_rect]
-
-        far = points[has_far] + scale[has_far].reshape(-1, 1) * directions[has_far]
-
-        return np.where(has_far)[0], far
-
     def partition_skin_surface(
         self,
         label_skin=ElementTags.SCALP_TH_SURFACE,
@@ -832,19 +746,16 @@ class Msh:
         is_vertex[faces] = True
         verts = np.flatnonzero(is_vertex)
         m = Msh(Nodes(self.nodes.node_coord), Elements(faces))
+        n = m.nodes_normals()[verts - 1]
+        coords = m.nodes.node_coord[verts - 1]
 
-        is_subset = len(verts) < m.nodes.nr
+        # The rays start slightly along their direction to not hit the surface they leave, and are segments long
+        # enough to cross all of it
+        start = coords + tol * n
+        reach = np.linalg.norm(np.ptp(coords, axis=0))
+        hits, _ = cgal.segment_triangle_intersection(m.nodes.node_coord, faces - 1, start, start + reach * n)
 
-        n = m.nodes_normals()
-        n = n[verts - 1] if is_subset else n
-
-        coords = m.nodes.node_coord
-        coords = coords[verts - 1] if is_subset else coords
-
-        # Avoid self-intersections by moving each point slightly along the test direction
-        idx = np.unique(m.intersect_ray(coords + tol * n, n)[0][:, 0])
-
-        v_in = verts[idx] if is_subset else idx  # idx is zero-based!
+        v_in = verts[np.unique(hits[:, 0])]
         v_out = np.setdiff1d(verts, v_in, assume_unique=True)
 
         f_out_m = np.isin(faces, v_out).sum(1) > 1
