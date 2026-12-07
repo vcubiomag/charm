@@ -379,27 +379,6 @@ nb::ndarray<nb::numpy, float> CalcThickness(const Labels &labelImage) {
     return OwnedArray(output, {size_t(shape[0]), size_t(shape[1]), size_t(shape[2])}, 'F');
 }
 
-nb::ndarray<nb::numpy, float> ThicknessSlice(const nb::ndarray<const std::uint8_t, nb::ndim<2>, nb::c_contig> &slice) {
-    const Index rows = slice.shape(0);
-    const Index columns = slice.shape(1);
-    SliceBuffers buffers;
-    buffers.image.assign(slice.data(), slice.data() + rows * columns);
-    bool hasBackground = false;
-    bool hasForeground = false;
-    for (const std::uint8_t pixel : buffers.image) {
-        hasBackground |= pixel == 0;
-        hasForeground |= pixel != 0;
-    }
-    float *output = Allocate<float>(rows * columns);
-    if (hasForeground) {
-        SliceThickness(rows, columns, hasBackground, buffers);
-        for (Index pixel = 0; pixel < rows * columns; pixel++) {
-            output[pixel] = std::sqrt(buffers.thickness[pixel]);
-        }
-    }
-    return OwnedArray(output, {size_t(rows), size_t(columns)}, 'C');
-}
-
 std::unique_ptr<tbb::global_control> threadLimit;
 
 void SetNumberOfThreads(int numberOfThreads) {
@@ -410,6 +389,5 @@ void SetNumberOfThreads(int numberOfThreads) {
 
 NB_MODULE(_thickness, m) {
     m.def("calc_thickness", &CalcThickness, nb::arg("label_img"), "Local thickness of each nonzero label, per voxel");
-    m.def("thickness_slice", &ThicknessSlice, nb::arg("slice"));
     m.def("set_number_of_threads", &SetNumberOfThreads, nb::arg("number_of_threads"));
 }
