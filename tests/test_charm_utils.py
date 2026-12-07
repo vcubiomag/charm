@@ -128,7 +128,6 @@ def test_mni_affine(tmpdir, testmni_nii):
         "smoothing_factors": [4.0],
         "center_of_mass": True,
         "samp_factor": 1.0,
-        "intepolator": "b",
     }
     RAS2LPS = np.diag([-1, -1, 1, 1])
     estimated_trans_mat = charm_utils.init_atlas_affine(str(trans_scan_name), testmni_nii, trans_settings)

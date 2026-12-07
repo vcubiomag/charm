@@ -132,8 +132,7 @@ NB_MODULE(gemsbindings, m) {
                 double,
                 const std::vector<double> &,
                 bool,
-                double,
-                const std::string &>(),
+                double>(),
                 nb::arg("translation_scale"),
                 nb::arg("number_of_iterations"),
                 nb::arg("number_of_histogram_bins"),
@@ -141,8 +140,7 @@ NB_MODULE(gemsbindings, m) {
                 nb::arg("background_gray_level"),
                 nb::arg("smoothing_sigma"),
                 nb::arg("use_center_of_mass_initialization"),
-                nb::arg("sampling_rate"),
-                nb::arg("interpolator"))
+                nb::arg("sampling_rate"))
             .def("read_images", &AffineRegistration::ReadImages, nb::arg("fixed_image_file_name"), nb::arg("moving_image_file_name"))
             .def("initialize_transform", &AffineRegistration::InitializeTransform)
             .def("register", &AffineRegistration::Register)

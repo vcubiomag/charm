@@ -135,7 +135,6 @@ def init_atlas_affine(t1_scan, mni_template, affine_settings):
         affine_settings["smoothing_factors"],
         affine_settings["center_of_mass"],
         affine_settings["samp_factor"],
-        "b",
     )
     registerer.read_images(str(t1_scan), str(mni_template))
     registerer.initialize_transform()
@@ -508,7 +507,8 @@ def register_t1_t2(fixed_image, moving_image, output_image):
     registerer.register()
     registerer.write_out_result(output_image)
 
-    # Registration writes doubles. Cast to float32 and copy the header of the fixed image.
+    # ITK writes a header of its own. The image is saved again with the affine of the fixed image, as the other
+    # images of the subject are.
     registered = nifti.load(output_image).get_fdata(dtype=np.float32)
     nifti.save(nib.Nifti1Image(registered, nifti.load(fixed_image).affine), output_image)
 

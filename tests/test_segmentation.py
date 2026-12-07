@@ -33,18 +33,13 @@ def test_affine_registration_recovers_known_shift(tmp_path: Path, mni_image: str
     shifted = tmp_path / "shifted.nii.gz"
     shift = write_shifted_copy(mni_image, shifted, -10.0)
 
-    registration = gems.KvlAffineRegistration(-100, 10, 0, [0], 0, [4.0], True, 1.0, "b")
+    registration = gems.KvlAffineRegistration(-100, 10, 0, [0], 0, [4.0], True, 1.0)
     registration.read_images(str(shifted), mni_image)
     registration.initialize_transform()
     registration.register()
 
     estimated = np.linalg.inv(registration.get_transformation_matrix())
     np.testing.assert_allclose(shift, RAS2LPS @ estimated @ RAS2LPS, atol=1e-3)
-
-
-def test_affine_registration_rejects_other_interpolators() -> None:
-    with pytest.raises(ValueError):
-        gems.KvlAffineRegistration(-100, 10, 0, [0], 0, [4.0], True, 1.0, "l")
 
 
 def test_rigid_registration_writes_aligned_image(tmp_path: Path, mni_image: str) -> None:

@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <stdexcept>
 #include <string>
 #include <vector>
 #include "itkBSplineInterpolateImageFunction.h"
@@ -42,16 +41,11 @@ public:
 
     KvlRegistration(double translationScale, int numberOfIterations, int numberOfHistogramBins,
                     const std::vector<double> &shrinkScales, double backgroundGrayLevel,
-                    const std::vector<double> &smoothingSigmas, bool useCenterOfMass, double samplingPercentage,
-                    const std::string &interpolator)
+                    const std::vector<double> &smoothingSigmas, bool useCenterOfMass, double samplingPercentage)
         : translationScale(translationScale), numberOfIterations(numberOfIterations),
           numberOfHistogramBins(numberOfHistogramBins), shrinkScales(shrinkScales),
           backgroundGrayLevel(backgroundGrayLevel), smoothingSigmas(smoothingSigmas),
-          useCenterOfMass(useCenterOfMass), samplingPercentage(samplingPercentage) {
-        if (interpolator != "b") {
-            throw std::invalid_argument("Only B-spline interpolation is supported.");
-        }
-    }
+          useCenterOfMass(useCenterOfMass), samplingPercentage(samplingPercentage) {}
 
     void ReadImages(const std::string &fixedImageFileName, const std::string &movingImageFileName) {
         fixedImage = itk::ReadImage<RegistrationImageType>(fixedImageFileName);
