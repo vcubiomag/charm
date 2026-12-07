@@ -6,30 +6,6 @@ from charm.logging import logger
 from charm.mesh import cgal
 
 
-def segment_triangle_intersect(vertices, faces, segment_start, segment_end):
-    """Intersect line segments with a triangulated surface.
-
-    Parameters
-    -----------
-    vertices: ndarray
-        Vertex positions.
-    faces: ndarray
-        0-indexed triangles.
-    segment_start: ndarray
-        N_lines x 3 array with the start of the line segments
-    segment_end: ndarray
-        N_lines x 3 array with the end of the line segments
-
-    Returns
-    --------
-    indices_pairs: ndarray
-        Nx2 array of ints with the pair (segment index, face index) for each intersection
-    positions: ndarray
-        Nx3 array of floats with the position of the intersections
-    """
-    return cgal.segment_triangle_intersection(vertices, faces, segment_start, segment_end)
-
-
 def _rasterize_surface(vertices, faces, affine, shape, axis="z"):
     inv_affine = np.linalg.inv(affine)
     vertices_trafo = inv_affine[:3, :3].dot(vertices.T).T + inv_affine[:3, 3].T
@@ -53,7 +29,7 @@ def _rasterize_surface(vertices, faces, affine, shape, axis="z"):
     if np.max(vertices_trafo[:, 2]) > out_shape[2]:
         grid_points_far[:, 2] = 1.1 * np.max(vertices_trafo[:, 2])
 
-    pairs, positions = segment_triangle_intersect(vertices_trafo, faces, grid_points_near, grid_points_far)
+    pairs, positions = cgal.segment_triangle_intersection(vertices_trafo, faces, grid_points_near, grid_points_far)
 
     inter_z = np.clip((positions[:, 2] + 1).astype(int), 0, out_shape[2])
 

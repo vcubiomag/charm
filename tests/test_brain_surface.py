@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 from conftest import TESTDATA
 
+from charm.mesh import cgal
 from charm.mesh.io import read_msh
 from charm.surface import brain_surface
 
@@ -79,7 +80,7 @@ def _centers_and_normals(surf):
 class TestSegmentTriangleIntersect:
     def test_segment_triangle_intersect(self, sphere_surf):
         bar, normals = _centers_and_normals(sphere_surf)
-        intersect, int_points = brain_surface.segment_triangle_intersect(
+        intersect, int_points = cgal.segment_triangle_intersection(
             sphere_surf.nodes[:],
             sphere_surf.elm[:, :3] - 1,
             bar - 1e-1 * normals,
@@ -90,7 +91,7 @@ class TestSegmentTriangleIntersect:
 
     def test_segment_triangle_no_intersect(self, sphere_surf):
         bar, normals = _centers_and_normals(sphere_surf)
-        intersect, _int_points = brain_surface.segment_triangle_intersect(
+        intersect, _int_points = cgal.segment_triangle_intersection(
             sphere_surf.nodes[:],
             sphere_surf.elm[:, :3] - 1,
             bar + 1e-1 * normals,
@@ -103,7 +104,7 @@ class TestSegmentTriangleIntersect:
         vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1]], dtype=np.float32)
         # A degenerate face, then three faces on one edge, the last two of which the segment crosses
         faces = np.array([[0, 0, 1], [0, 1, 2], [1, 0, 3], [0, 1, 5], [3, 4, 5]], dtype=np.int32)
-        intersect, int_points = brain_surface.segment_triangle_intersect(
+        intersect, int_points = cgal.segment_triangle_intersection(
             vertices, faces, np.array([[0.2, 0.2, -1]], np.float32), np.array([[0.2, 0.2, 2]], np.float32)
         )
         order = np.argsort(intersect[:, 1])
