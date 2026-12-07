@@ -521,8 +521,7 @@ def _create_mesh(sub_files, settings, debug):
         )
 
     logger.info("Write label image from mesh")
-    mesh = final_mesh.crop_mesh(elm_type=4)
-    ElementData(mesh.elm.tag1.astype(np.uint16), mesh=mesh).to_deformed_grid(
+    ElementData(final_mesh.elm.tag1.astype(np.uint16), mesh=final_mesh).to_deformed_grid(
         sub_files.mni2conf_nonl,
         templates.mni_volume,
         out=sub_files.final_labels_MNI,
