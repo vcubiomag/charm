@@ -35,9 +35,11 @@ class BackgroundTasks:
     """Calls of `fn` on each tuple of arguments in `iterable`, running in a pool of
     spawned processes while the caller does other work."""
 
-    def __init__(self, n_workers: int, fn: Callable, iterable, initializer: Callable | None = None):
+    def __init__(
+        self, n_workers: int, fn: Callable, iterable, initializer: Callable | None = None, initargs: tuple = ()
+    ):
         self._executor = ProcessPoolExecutor(
-            max_workers=n_workers, mp_context=mp.get_context("spawn"), initializer=initializer
+            max_workers=n_workers, mp_context=mp.get_context("spawn"), initializer=initializer, initargs=initargs
         )
         self._futures = [self._executor.submit(fn, *args) for args in iterable]
         # Lets the workers exit, and release their memory, once the tasks are done rather than when they are waited for

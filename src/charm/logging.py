@@ -68,13 +68,8 @@ def log_uncaught_exceptions():
         raise
 
 
-def worker_initializer() -> None:
-    """Restore console logging in a spawned worker of a CLI run."""
-    setup_cli_logging()
-
-
 def stage_initializer(log_file: str, console: bool) -> None:
-    """Set up logging in a spawned worker that runs a stage of the pipeline, as it is in the process of the run."""
+    """Set up logging in a spawned worker of the pipeline, as it is in the process of the run."""
     if console:
         setup_cli_logging()
     handler = logging.FileHandler(log_file, mode="a")

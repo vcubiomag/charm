@@ -19,7 +19,6 @@ from charm.logging import (
     log_uncaught_exceptions,
     logger,
     stage_initializer,
-    worker_initializer,
 )
 from charm.mesh.element_tags import ElementTags
 from charm.mesh.io import write_gifti_surface, write_msh
@@ -404,7 +403,8 @@ def _create_surfaces(worker, sub_files, settings, atlas, estimated_surfaces=None
         n_workers,
         spherical_registration,
         itertools.product([sub_files], HEMISPHERES, [min(n_workers, len(HEMISPHERES))]),
-        initializer=worker_initializer if console_logging_enabled() else None,
+        initializer=stage_initializer,
+        initargs=(sub_files.charm_log, console_logging_enabled()),
     )
 
     if surface_settings["update_segmentation_from_surfaces"]:
