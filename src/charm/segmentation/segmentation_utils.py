@@ -5,6 +5,7 @@ from charm.segmentation import gems
 from charm.segmentation.gmm import GMM
 from charm.segmentation.probabilistic_atlas import ProbabilisticAtlas
 from charm.utils import nifti
+from charm.utils.transformations import apply_affine
 
 
 def write_image(file_name, buffer, cropping, example):
@@ -235,11 +236,11 @@ def save_warp_field(template_name, warp_to_mni, warp_from_mni, model):
     # Rasterize the deformed positions over the undeformed mesh, which lies on the template grid
     mesh = ProbabilisticAtlas().get_mesh(specification.atlas_file_name, k=specification.k)
     template_positions = mesh.points
-    coordmap_template = mesh.rasterize_values(template.shape[:3], nib.affines.apply_affine(image.affine, positions))
+    coordmap_template = mesh.rasterize_values(template.shape[:3], apply_affine(image.affine, positions))
     nifti.save(nib.Nifti1Image(coordmap_template, template.affine), warp_to_mni)
 
     coordmap_image = _deformed_mesh(model, transform).rasterize_values(
-        model.image_buffers.shape[0:-1], nib.affines.apply_affine(template.affine, template_positions)
+        model.image_buffers.shape[0:-1], apply_affine(template.affine, template_positions)
     )
     uncropped_warp = np.zeros(image.shape[:3] + (3,), dtype=np.float32, order="F")
     uncropped_warp[model.cropping] = coordmap_image

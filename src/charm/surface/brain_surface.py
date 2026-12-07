@@ -1,14 +1,14 @@
 from concurrent.futures import ThreadPoolExecutor
 
-import nibabel as nib
 import numpy as np
 
 from charm.logging import logger
 from charm.mesh import cgal
+from charm.utils.transformations import apply_affine
 
 
 def _rasterize_surface(vertices, faces, affine, shape, axis="z"):
-    vertices_trafo = nib.affines.apply_affine(np.linalg.inv(affine), vertices)
+    vertices_trafo = apply_affine(np.linalg.inv(affine), vertices)
 
     # Permute the axes so the rays run along the last one. Each permutation is its own inverse.
     permutations = {"x": [2, 1, 0], "y": [0, 2, 1], "z": [0, 1, 2]}

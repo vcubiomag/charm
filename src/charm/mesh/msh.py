@@ -32,7 +32,7 @@ import scipy.spatial
 from charm.mesh import _kernels, cgal
 from charm.mesh.element_tags import ElementTags, ElementTypes
 from charm.utils import nifti
-from charm.utils.transformations import nifti_transform
+from charm.utils.transformations import apply_affine, nifti_transform
 
 
 class InvalidMeshError(ValueError):
@@ -1057,7 +1057,7 @@ class ElementData:
         image = _kernels.interp_grid(
             np.array(n_voxels, dtype=int),
             self.value.reshape(self.nr, -1)[tetrahedra].astype(float),
-            nibabel.affines.apply_affine(np.linalg.inv(affine), msh.nodes.node_coord),
+            apply_affine(np.linalg.inv(affine), msh.nodes.node_coord),
             (msh.elm.node_number_list[tetrahedra] - 1).astype(int),
         )
         image = image.astype(self.value.dtype)
