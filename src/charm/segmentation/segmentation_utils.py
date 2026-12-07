@@ -15,9 +15,7 @@ def write_image(file_name, buffer, cropping, example):
 
 def log_transform(image_buffers, mask):
     log_buffers = np.zeros(image_buffers.shape, order="F")
-    for contrast in range(image_buffers.shape[-1]):
-        log_buffers[..., contrast][mask] = np.log(image_buffers[..., contrast][mask], dtype=float)
-    return log_buffers
+    return np.log(image_buffers, out=log_buffers, where=mask[..., np.newaxis], dtype=float)
 
 
 def read_cropped_images(image_file_names, transformed_template_file_name):
@@ -132,7 +130,7 @@ def write_bias_corrected_images_and_segmentation(
     labels = np.array(specification.free_surfer_labels, dtype=np.uint16)
     background = specification.names.index("Background")
 
-    voxels, data = _masked_voxels(model.image_buffers - model.bias_fields, model.mask)
+    voxels, data = masked_voxels(model.image_buffers - model.bias_fields, model.mask)
     segmentation = _segment(
         data,
         voxels,
@@ -185,7 +183,7 @@ def segment_upsampled(
     )
 
     # The scans are already bias corrected
-    voxels, data = _masked_voxels(image_buffers, mask)
+    voxels, data = masked_voxels(image_buffers, mask)
     del image_buffers
     data = np.log(data, dtype=float)
 

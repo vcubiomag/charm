@@ -17,6 +17,7 @@ from charm.segmentation.probabilistic_atlas import (
 from charm.segmentation.segmentation_utils import (
     log_transform,
     mask_out_background,
+    masked_voxels,
     read_cropped_images,
 )
 
@@ -184,10 +185,9 @@ class Samseg:
         for level_number, level in enumerate(options.levels):
             logger.debug(f"multi-resolution level {level_number}")
 
-            downsampling_factors = np.round(level.target_downsampled_voxel_spacing / self.voxel_spacing).astype(
-                np.uint32
-            )
-            downsampling_factors[downsampling_factors < 1] = 1
+            downsampling_factors = np.maximum(
+                np.round(level.target_downsampled_voxel_spacing / self.voxel_spacing), 1
+            ).astype(int)
 
             image_buffers, mask, mesh, initial_deformation_applied, transform = self._downsampled_model(
                 level.atlas_file_name, downsampling_factors
@@ -200,12 +200,9 @@ class Samseg:
 
             mesh.alphas = merge_alphas(mesh.alphas, self.class_fractions)
 
-            # Voxels are kept in F order, the order of the rasterized and bias field volumes. Indexing those with a
-            # boolean mask would walk them in C order, against the memory layout.
-            voxels = np.flatnonzero(mask.ravel(order="F"))
+            voxels, masked_images = masked_voxels(image_buffers, mask)
             number_of_voxels = voxels.size
             voxel_selection = gems.KvlVoxelSelection(mask.shape, voxels)
-            masked_images = np.ascontiguousarray(image_buffers.reshape(-1, image_buffers.shape[-1], order="F")[voxels])
             del image_buffers
             class_likelihoods = None
             data = None
