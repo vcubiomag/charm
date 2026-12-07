@@ -125,17 +125,18 @@ def run(
         try:
             # The stages before the mesh run in processes of their own, as the mesh takes the most memory and whatever
             # they leave behind comes on top
-            with _stage_worker(sub_files, create_surfaces) as surface_worker:
-                with _stage_worker(sub_files, initatlas or segment) as segmentation_worker:
+            num_threads = settings["general"]["threads"]
+            if isinstance(num_threads, int) and num_threads > 0:
+                logger.info(f"Using {num_threads} threads, instead of all available.")
+            else:
+                num_threads = 0
+            _set_number_of_threads(num_threads)
+
+            with _stage_worker(sub_files, num_threads, create_surfaces) as surface_worker:
+                with _stage_worker(sub_files, num_threads, initatlas or segment) as segmentation_worker:
                     _prepare_inputs(sub_files, T1, T2, registerT2, force_qform, force_sform)
 
                     os.makedirs(sub_files.segmentation_folder, exist_ok=True)
-
-                    num_threads = settings["general"]["threads"]
-                    if isinstance(num_threads, int) and num_threads > 0:
-                        gems.set_number_of_threads(num_threads)
-                        _thickness.set_number_of_threads(num_threads)
-                        logger.info(f"Using {num_threads} threads, instead of all available.")
 
                     atlas = _setup_atlas(settings["samseg"], sub_files.T2_reg, usesettings)
 
@@ -184,19 +185,28 @@ def run(
 _BLAS_THREADS = 2
 
 
+def _set_number_of_threads(num_threads):
+    """Limit gems and TBB, which the thickness and the meshing run on, to num_threads threads if it isn't zero."""
+    if num_threads:
+        gems.set_number_of_threads(num_threads)
+        _thickness.set_number_of_threads(num_threads)
+
+
 @contextlib.contextmanager
-def _stage_worker(sub_files, is_needed):
+def _stage_worker(sub_files, num_threads, is_needed):
     if not is_needed:
         yield None
         return
-    with WorkerProcess(_preload, _stage_initializer, (sub_files.charm_log, console_logging_enabled())) as worker:
+    initargs = (sub_files.charm_log, console_logging_enabled(), num_threads)
+    with WorkerProcess(_preload, _stage_initializer, initargs) as worker:
         yield worker
 
 
-def _stage_initializer(log_file, console):
+def _stage_initializer(log_file, console, num_threads):
     stage_initializer(log_file, console)
     # Unpickling this function imports this module, which loads NumPy's and SciPy's OpenBLAS for the limit to apply to
     threadpool_limits(_BLAS_THREADS, user_api="blas")
+    _set_number_of_threads(num_threads)
 
 
 def _preload():
@@ -205,10 +215,6 @@ def _preload():
 
 
 def _prepare_segmentation(sub_files, settings, atlas, noneck, init_transform, use_transform, initatlas):
-    num_threads = settings["general"]["threads"]
-    if isinstance(num_threads, int) and num_threads > 0:
-        gems.set_number_of_threads(num_threads)
-
     # Only the atlas registration and the segmentation read the denoised scans
     if settings["preprocess"]["denoise"]:
         logger.info("Denoising the T1 input and saving.")

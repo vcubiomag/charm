@@ -1,5 +1,8 @@
 import pytest
 
+from charm.pipeline.run import _stage_worker
+from charm.segmentation import gems
+from charm.subject import SubjectFiles
 from charm.utils.parallel import BackgroundTasks, WorkerProcess
 
 
@@ -36,3 +39,13 @@ def test_worker_process_submit_returns_a_future():
         future = worker.submit(_square, 4)
         assert worker.run(_square, 3) == 9
         assert future.result() == 16
+
+
+def _number_of_threads():
+    return gems.get_number_of_threads()
+
+
+def test_stage_workers_get_the_thread_limit(tmp_path):
+    sub_files = SubjectFiles(subpath=str(tmp_path))
+    with _stage_worker(sub_files, 3, True) as worker:
+        assert worker.run(_number_of_threads) == 3
