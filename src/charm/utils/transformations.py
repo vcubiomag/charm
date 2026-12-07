@@ -90,11 +90,14 @@ def volumetric_nonlinear(
                 for i in range(3)
             ]
         )
-        coords = inv_im_affine[:3, :3] @ voxvals + inv_im_affine[:3, 3, None]
     else:
-        coords = inv_im_affine[:3, :3] @ df_data.reshape(-1, 3).T + inv_im_affine[:3, 3, None]
+        voxvals = df_data.reshape(-1, 3).T
 
-    coords[np.isnan(coords)] = np.inf  # inf is always outside the volume, map_coordinates on nan is unclear
+    # Positions outside of the field are infinite, and times a zero of the affine they are nan. Infinity is always
+    # outside the volume, and what map_coordinates does with nan is unclear.
+    with np.errstate(invalid="ignore"):
+        coords = inv_im_affine[:3, :3] @ voxvals + inv_im_affine[:3, 3, None]
+    coords[np.isnan(coords)] = np.inf
     return _interpolate(im_data, coords, intorder, target_dimensions)
 
 
