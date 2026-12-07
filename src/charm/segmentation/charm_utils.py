@@ -253,20 +253,23 @@ def post_process_segmentation(
     return upsampled_tissues, affine_upsampled
 
 
-def _clean_brain(label_img, tissues, unass, se, se_n, vol_limit=10):
-    brain = (label_img == tissues["WM"]) | (label_img == tissues["GM"])
-    dil = dilate_cube(_get_largest_components(erode_cross(brain), se, vol_limit))
+def _open_components(mask, se, vol_limit, iterations=1):
+    """An opening with the full structuring element, which also drops the components of the eroded mask that have at
+    most vol_limit voxels. se is the connectivity of the components."""
+    return dilate_cube(_components_larger_than(erode_cube(mask, iterations), se, vol_limit), iterations)
 
-    unass |= brain ^ dil
+
+def _clean_brain(label_img, tissues, unass, se, se_n):
+    brain = (label_img == tissues["WM"]) | (label_img == tissues["GM"])
+    unass |= brain ^ dilate_cube(_components_larger_than(erode_cross(brain), se, 10))
 
     csf = label_img == tissues["CSF"]
     brain_csf = brain | csf
-    dil = dilate_cube(_get_largest_components(erode_cube(brain_csf), se_n, vol_limit=80))
-    unass |= csf & ~dil
+    unass |= csf & ~_open_components(brain_csf, se_n, 80)
     return brain_csf
 
 
-def _get_skull(label_img, brain_csf, tissues, se_n, num_iter=2, vol_limit=50):
+def _get_skull(label_img, brain_csf, tissues, se_n):
     bone = (label_img == tissues["Compact_bone"]) | (label_img == tissues["Spongy_bone"])
     veins = label_img == tissues["Blood"]
     air_pockets = label_img == tissues["Air_pockets"]
@@ -274,44 +277,25 @@ def _get_skull(label_img, brain_csf, tissues, se_n, num_iter=2, vol_limit=50):
     muscle = label_img == tissues["Muscle"]
     eyes = label_img == tissues["Eyes"]
 
-    def largest_opened(mask):
-        return dilate_cube(
-            _get_largest_components(erode_cube(fill_holes(mask), num_iter), se_n, vol_limit),
-            num_iter,
-        )
-
     # Use scalp to clean out noisy skull bits within the scalp
-    skull_outer = largest_opened(brain_csf | bone | veins | air_pockets)
-    skull_inner = largest_opened(bone | scalp | air_pockets | muscle | eyes)
+    skull_outer = _open_components(fill_holes(brain_csf | bone | veins | air_pockets), se_n, 50, 2)
+    skull_inner = _open_components(fill_holes(bone | scalp | air_pockets | muscle | eyes), se_n, 50, 2)
 
     dil = bone & skull_outer & skull_inner
     return bone, skull_outer, dil
 
 
-def _clean_veins(label_img, unass, tissues, se_n, num_iter=1, vol_limit=10):
+def _clean_soft_tissues(label_img, unass, skull_outer, tissues, se_n):
     veins = label_img == tissues["Blood"]
-    dil = dilate_cube(_get_largest_components(erode_cube(veins, num_iter), se_n, vol_limit), num_iter)
-    unass |= dil ^ veins
-
-
-def _clean_eyes(label_img, unass, tissues, se_n, num_iter=1, vol_limit=10):
+    unass |= veins ^ _open_components(veins, se_n, 10)
     eyes = label_img == tissues["Eyes"]
-    dil = dilate_cube(_get_largest_components(erode_cube(eyes, num_iter), se_n, vol_limit), num_iter)
-    unass |= dil ^ eyes
-
-
-def _clean_muscles(label_img, unass, tissues, num_iter=1):
+    unass |= eyes ^ _open_components(eyes, se_n, 10)
     muscle = label_img == tissues["Muscle"]
-    unass |= open_cube(muscle, num_iter) ^ muscle
+    unass |= muscle ^ open_cube(muscle)
 
-
-def _clean_scalp(label_img, unass, skull_outer, tissues, se_n, num_iter=2, num_limit=1):
     scalp = label_img == tissues["Scalp"]
-    eyes = label_img == tissues["Eyes"]
-    muscle = label_img == tissues["Muscle"]
-    head = scalp | skull_outer | eyes | muscle
-    dil = dilate_cube(_get_largest_components(erode_cube(head, num_iter), se_n, num_limit), num_iter)
-    unass |= scalp & ~dil
+    # As in SimNIBS, which passes the number of components to keep, one, as the volume limit
+    unass |= scalp & ~_open_components(scalp | skull_outer | eyes | muscle, se_n, 1, 2)
 
 
 def _ensure_csf(label_img, tissues, upper_part, num_iter1=1, num_iter2=6):
@@ -374,10 +358,7 @@ def _clean_up_tissues(label_img, upper_part, simnibs_tissues):
     del bone, dil
 
     logger.info("Cleaning tissues")
-    _clean_veins(label_img, unass, tissues, se_n)
-    _clean_eyes(label_img, unass, tissues, se_n)
-    _clean_muscles(label_img, unass, tissues)
-    _clean_scalp(label_img, unass, skull_outer, tissues, se_n)
+    _clean_soft_tissues(label_img, unass, skull_outer, tissues, se_n)
 
     logger.info("Labeling unassigned voxels")
     # The labeling is uint16, so code the unassigned voxels as 2**16 - 2
@@ -505,27 +486,9 @@ def label_unassigned_elements(label_arr, label_unassign, labels=None, window_siz
     return labeling.T if label_arr.flags["F_CONTIGUOUS"] else labeling
 
 
-def _get_largest_components(vol, se, vol_limit=0, num_limit=-1):
-    """Get the n largest components from a volume.
-
-    PARAMETERS
-    ----------
-    vol : ndarray
-        Image volume. A dimX x dimY x dimZ array containing the image data.
-    se : ndarray
-        Structuring element to use when detecting components (i.e. setting the
-        connectivity which defines a component).
-    vol_limit : int
-        Only retain components with more voxels than this.
-    num_limit : int
-        Number of (largest) components to retain, all of them if -1.
-
-    RETURNS
-    ----------
-    Components : ndarray
-        Binary dimX x dimY x dimZ array where entries corresponding to retained
-        components are True and the remaining entries are False.
-    """
+def _components_larger_than(vol, se, vol_limit):
+    """The connected components of a binary volume that have more than vol_limit voxels, as a mask. se is the
+    structuring element that defines their connectivity."""
     # Labeling and indexing are several times faster in C order. Components are the same in the transpose of the
     # volume and the structuring element.
     transposed = vol.flags["F_CONTIGUOUS"] and not vol.flags["C_CONTIGUOUS"]
@@ -534,14 +497,7 @@ def _get_largest_components(vol, se, vol_limit=0, num_limit=-1):
     vol_lbl = label(vol, se)[0]
     region_size = np.bincount(vol_lbl.ravel())
     region_size[0] = 0  # disregard background (label=0)
-    labels = np.flatnonzero(region_size > vol_limit)
-
-    if num_limit != -1:
-        labels = labels[np.argsort(region_size[labels])[::-1][:num_limit]]
-
-    is_retained = np.zeros(region_size.size, dtype=bool)
-    is_retained[labels] = True
-    retained = is_retained[vol_lbl]
+    retained = (region_size > vol_limit)[vol_lbl]
     return retained.T if transposed else retained
 
 

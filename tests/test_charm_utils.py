@@ -190,15 +190,16 @@ def test_T1T2(tmpdir, testmni_nii):
     assert (np.corrcoef(reg_scan.get_fdata().flatten(), trans_mni.get_fdata().flatten()))[0, 1] > 0.99
 
 
-def test_largest_components():
+def test_components_larger_than():
     se = ndimage.generate_binary_structure(3, 3)
-    test_array = np.zeros((5, 5, 5))
+    test_array = np.zeros((5, 6, 7))
     test_array[0:2, 0:2, 0:2] = 1
-    test_array[3:5, 3:5, 3:5] = 2
+    test_array[3:5, 3:5, 3:6] = 1
 
-    assert charm_utils._get_largest_components(test_array, se).sum() == 16
-    assert charm_utils._get_largest_components(test_array, se, vol_limit=9).sum() == 0
-    assert charm_utils._get_largest_components(test_array, se, num_limit=1).sum() == 8
+    assert charm_utils._components_larger_than(test_array, se, 0).sum() == 20
+    assert charm_utils._components_larger_than(test_array, se, 8).sum() == 12
+    assert charm_utils._components_larger_than(np.asfortranarray(test_array), se, 8).sum() == 12
+    assert charm_utils._components_larger_than(test_array, se, 12).sum() == 0
 
 
 def test_segmentation(tmpdir, testcube_nii, testcubenoise_nii, testcubeatlas_path):
