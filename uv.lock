@@ -134,7 +134,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.0.1" },
     { name = "pillow", specifier = ">=12.3.0" },
     { name = "scipy", specifier = ">=1.15.3" },
-    { name = "tetmorph", git = "https://github.com/srimanachanta/tetmorph?rev=efa04927a3d6b9a982ce720b3ebe18100dddaecd" },
+    { name = "tetmorph", git = "https://github.com/srimanachanta/tetmorph?rev=1d2649d014eef909b52ee7cf657990ccbe77c3c0" },
     { name = "threadpoolctl", specifier = ">=3.5" },
     { name = "torch", specifier = ">=2.6" },
 ]
@@ -1519,7 +1519,7 @@ wheels = [
 [[package]]
 name = "tetmorph"
 version = "0.1.0"
-source = { git = "https://github.com/srimanachanta/tetmorph?rev=efa04927a3d6b9a982ce720b3ebe18100dddaecd#efa04927a3d6b9a982ce720b3ebe18100dddaecd" }
+source = { git = "https://github.com/srimanachanta/tetmorph?rev=1d2649d014eef909b52ee7cf657990ccbe77c3c0#1d2649d014eef909b52ee7cf657990ccbe77c3c0" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
