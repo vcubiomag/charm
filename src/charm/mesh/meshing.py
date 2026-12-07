@@ -65,7 +65,7 @@ def _decompose_affine(affine):
     rot *= np.sign(scaling)
     z *= np.sign(scaling)[:, None]
     scaling = np.abs(scaling)
-    shearing = np.diag(1 / scaling).dot(z)
+    shearing = z / scaling[:, None]
     return rot, scaling, shearing
 
 
@@ -390,7 +390,7 @@ def _get_elm_and_new_tag(labels, nr_diff):
         new_tag, n_occ = _row_modes(adj_labels)
         idx_relabel = n_occ > 1
     elif nr_diff == 2:
-        idx_relabel = np.diff(adj_labels).flatten() == 0
+        idx_relabel = adj_labels[:, 0] == adj_labels[:, 1]
         new_tag = adj_labels[:, 0]
     else:
         raise ValueError("nr_diff has to be 2,3 or 4")
@@ -456,24 +456,20 @@ def _get_test_nodes(
         idx_elm, _, adj_diff = _get_elm_and_new_tag(labels, 3)
         # The node shared by the three tet faces facing the different neighbor tets
         faces_elm = tet_faces[idx_elm][adj_diff].reshape((-1, 3))
-        idx_node = _row_modes(faces[faces_elm].reshape((-1, 9)))[0]
-        if len(idx_node) > 0:
-            idx_test_nodes[idx_node] = True
+        idx_test_nodes[_row_modes(faces[faces_elm].reshape((-1, 9)))[0]] = True
 
         idx_elm, _, adj_diff = _get_elm_and_new_tag(labels, 2)
         # The 2 nodes shared by the two tet faces facing the different neighbor tets
         faces_elm = tet_faces[idx_elm][adj_diff].reshape((-1, 2))
         idx_node = np.sort(faces[faces_elm].reshape((-1, 6)))
-        idx_node = idx_node[:, :5][np.diff(idx_node) == 0]
-        if len(idx_node) > 0:
-            idx_test_nodes[idx_node] = True
+        idx_test_nodes[idx_node[:, :5][np.diff(idx_node) == 0]] = True
 
         # The steps above add too many nodes, so exclude nodes with low surface
         # curvature even though a few true spikes get lost
         m_surf = Msh()
         m_surf.nodes.node_coord = node_coord
-        m_surf.elm.add_triangles(faces[idx_surface_tri, :] + 1, np.ones(len(idx_surface_tri), dtype=int))
-        idx_test_nodes *= np.abs(m_surf.gaussian_curvature()) > 0.1
+        m_surf.elm.add_triangles(faces[idx_surface_tri] + 1, 1)
+        idx_test_nodes &= np.abs(m_surf.gaussian_curvature()) > 0.1
 
     # Add nodes in tets of three different regions, not counting air tets
     tag = labels.tag
@@ -481,12 +477,12 @@ def _get_test_nodes(
     tags = np.unique(tag[not_air])
     has_label = np.zeros((len(nneighb), len(tags)), dtype=bool)
     has_label[node_number_list[not_air] - 1, np.searchsorted(tags, tag[not_air])[:, None]] = True
-    idx_test_nodes += _count_per_row(has_label) == 3
+    idx_test_nodes |= _count_per_row(has_label) == 3
 
     # A spike node needs at least 6 neighbor nodes
-    idx_test_nodes *= nneighb > 5
+    idx_test_nodes &= nneighb > 5
     # Exclude more complex surface geometries (e.g. T-junctions)
-    idx_test_nodes *= face_node_diff == 0
+    idx_test_nodes &= face_node_diff == 0
     # Exclude nodes on outer faces
     idx_test_nodes[faces[tet_faces[adj_tets == -1]]] = False
 
@@ -620,25 +616,26 @@ def _get_new_tag_for_spikes(idx_spike_nodes, adj_tets, elm, tag, node_nr):
     * elm must contain only tetrahedra
     """
     # Restrict to the tets around spike nodes for speed
-    idx = np.zeros(node_nr, dtype=bool)
-    idx[idx_spike_nodes] = True
-    elm = np.copy(elm) - 1
+    is_spike_node = np.zeros(node_nr, dtype=bool)
+    is_spike_node[idx_spike_nodes] = True
+    elm = elm - 1
 
-    map_new_old = np.where(np.any(idx[elm], axis=1))[0]
-    map_old_new = -1 * np.ones(len(elm), dtype=int)
+    map_new_old = np.flatnonzero(np.any(is_spike_node[elm], axis=1))
+    # With an entry past the last tet, which the -1 of a missing neighbor indexes
+    map_old_new = np.full(len(elm) + 1, -1)
     map_old_new[map_new_old] = np.arange(len(map_new_old))
 
     elm = elm[map_new_old]
     tag_spk = tag[map_new_old]
     adj_tets_spk = map_old_new[adj_tets[map_new_old]]
 
-    tag_buff = -1 * np.ones_like(tag_spk)
+    tag_buff = np.full_like(tag_spk, -1)
     idx_spike_tets = np.empty(0, dtype=int)
     spike_data = []
     ptr, node_tets = node_to_elements(elm, node_nr)
     for idx_node in idx_spike_nodes:
         idx_all_tets = node_tets[ptr[idx_node] : ptr[idx_node + 1]]
-        idx_tets = np.copy(idx_all_tets)
+        idx_tets = idx_all_tets
 
         len_idx_spike_tets = 1000000
         while len(idx_tets) > 0:
@@ -647,8 +644,8 @@ def _get_new_tag_for_spikes(idx_spike_nodes, adj_tets, elm, tag, node_nr):
             len_idx_group = 0
             while len(idx_group) > len_idx_group:
                 len_idx_group = len(idx_group)
-                idx_group = np.append(idx_group, adj_tets_spk[idx_group].flatten())
-                idx_group = idx_group[(idx_group != -1) * (tag_spk[idx_group] == tag_group)]
+                idx_group = np.append(idx_group, adj_tets_spk[idx_group])
+                idx_group = idx_group[(idx_group != -1) & (tag_spk[idx_group] == tag_group)]
                 idx_group = np.intersect1d(idx_group, idx_tets)
             if len_idx_group < len_idx_spike_tets:
                 idx_spike_tets = idx_group
@@ -671,10 +668,9 @@ def _get_new_tag_for_spikes(idx_spike_nodes, adj_tets, elm, tag, node_nr):
             )
         )
 
-    new_tag = -1 * np.ones_like(tag)
-    new_tag[map_new_old] = tag_buff
-    tag = np.copy(tag)
-    tag[new_tag != -1] = new_tag[new_tag != -1]
+    tag = tag.copy()
+    relabeled = tag_buff != -1
+    tag[map_new_old[relabeled]] = tag_buff[relabeled]
     return tag, spike_data
 
 
@@ -705,43 +701,42 @@ def _get_candidates_for_splitting(sp_dat, node_number_list, idx_surf_nodes):
         for the spikes with 2 tets, the nodes in only one of the two tets
     """
     splittest = []
-    sp2_spike_tets = np.empty((0, 2), dtype="int32")
-    sp2_unique_nodes = np.empty((0, 2), dtype="int32")
+    sp2_spike_tets = []
+    sp2_unique_nodes = []
 
-    for sp in sp_dat:
-        idx_sp_node = sp[0]
-        idx_sp_tets = sp[1]
-        old_tag = sp[2]
-        new_tag = sp[3]
-
+    for idx_sp_node, idx_sp_tets, old_tag, new_tag in sp_dat:
         if len(idx_sp_tets) < 2:
             logger.info(" _get_candidates_for_splitting: spike with one tetrahedron should not occur at this stage")
 
         elif len(idx_sp_tets) == 2:
             un, cn = np.unique(node_number_list[idx_sp_tets], return_counts=True)
-            idx = np.where(cn == 1)[0]
-            if len(idx) == 2:
-                sp2_unique_nodes = np.append(sp2_unique_nodes, un[idx].reshape((1, 2)), axis=0)
-                sp2_spike_tets = np.append(sp2_spike_tets, idx_sp_tets.reshape((1, 2)), axis=0)
+            in_one_tet = un[cn == 1]
+            if len(in_one_tet) == 2:
+                sp2_unique_nodes.append(in_one_tet)
+                sp2_spike_tets.append(idx_sp_tets)
             else:
                 logger.info(" _get_candidates_for_splitting: weird spike with two tets")
         else:
             # Look for a 2nd node to which all tets of the spike are connected
             un, cn = np.unique(node_number_list[idx_sp_tets], return_counts=True)
-            idx = np.where((un != idx_sp_node) * (cn == len(idx_sp_tets)))[0]
-            if len(idx) == 0:
+            in_all_tets = un[(un != idx_sp_node) & (cn == len(idx_sp_tets))]
+            if len(in_all_tets) == 0:
                 # Otherwise pick the one non-surface node, if there is exactly one
-                idx2 = np.where(~idx_surf_nodes[un - 1])[0]
-                if len(idx2) == 1:
-                    splittest.append((idx_sp_node, un[idx2[0]], old_tag, new_tag))
+                inner = un[~idx_surf_nodes[un - 1]]
+                if len(inner) == 1:
+                    splittest.append((idx_sp_node, inner[0], old_tag, new_tag))
                     # The tets of the spike not connected to the 2nd node are not
                     # tested and get the standard new tag
-            elif len(idx) == 1:
-                splittest.append((idx_sp_node, un[idx[0]], old_tag, new_tag))
+            elif len(in_all_tets) == 1:
+                splittest.append((idx_sp_node, in_all_tets[0], old_tag, new_tag))
             else:
                 logger.info(" _get_candidates_for_splitting: weird spike with two fully connected 2nd nodes")
 
-    return splittest, sp2_spike_tets, sp2_unique_nodes
+    return (
+        splittest,
+        np.array(sp2_spike_tets, dtype=int).reshape(-1, 2),
+        np.array(sp2_unique_nodes, dtype=int).reshape(-1, 2),
+    )
 
 
 def _select_splits_from_candidates(splittest, node_number_list, node_coord, tag_org):
@@ -794,7 +789,7 @@ def _select_splits_from_candidates(splittest, node_number_list, node_coord, tag_
             continue
 
         un = np.unique(node_number_list[idx_orgtets])
-        idx_others = un[(un != idx_n1) * (un != idx_n2)]
+        idx_others = un[(un != idx_n1) & (un != idx_n2)]
 
         v1 = node_coord[idx_n1 - 1, :] - node_coord[idx_n2 - 1, :]
         v2 = node_coord[idx_n1 - 1, :] - node_coord[idx_others - 1, :]
@@ -834,13 +829,12 @@ def _combine_small_spikes(sp2_unique_nodes, sp2_spike_tets, adj_tets, node_numbe
     splitlist : list of tuples of the form
         (idx_spikenode (1-based), idx_2nd_node, tag_old, tag_new)
     """
-    sp2_unique_nodes = np.sort(np.copy(sp2_unique_nodes), axis=1)
+    sp2_unique_nodes = np.sort(sp2_unique_nodes, axis=1)
     un, cn = np.unique(sp2_unique_nodes, axis=0, return_counts=True)
-    un = un[cn > 1]
 
     splitlist = []
-    for i in un:
-        idx_spikes = np.where(np.all(i == sp2_unique_nodes, axis=1))[0]
+    for i in un[cn > 1]:
+        idx_spikes = np.flatnonzero(np.all(i == sp2_unique_nodes, axis=1))
         un2, cn2 = np.unique(node_number_list[sp2_spike_tets[idx_spikes]], return_counts=True)
         idx_sp_nodes = un2[cn2 == 4]
 
@@ -1431,7 +1425,7 @@ def create_mesh(
     voxel_size = get_vox_size(affine)
     if not np.allclose(np.diff(voxel_size), 0):
         logger.warning("Anisotropic image, meshing may contain extra artifacts")
-    thickness *= np.average(voxel_size)
+    thickness *= np.mean(voxel_size)
 
     logger.info("Calculating sizing fields")
     size_field = _sizing_field_from_thickness(label_img, thickness, elem_sizes)
@@ -1510,8 +1504,7 @@ def create_mesh(
 
     if apply_cream:
         logger.info("Remove cream mask")
-        tags_keep = np.setdiff1d(np.unique(m.elm.tag1), ElementTags.CREAM)
-        m = m.crop_mesh(tags=tags_keep)
+        m = m.crop_mesh(elements=np.flatnonzero(m.elm.tag1 != ElementTags.CREAM) + 1)
 
     idx = m.elm.connected_components()
     m = m.crop_mesh(elements=max(idx, key=np.size))

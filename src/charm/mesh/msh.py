@@ -217,7 +217,7 @@ class Elements:
         if return_element_numbers:
             m = self.elm_number[m]
         elif return_indices:
-            m = np.where(m)[0]
+            m = np.flatnonzero(m)
         return m
 
     def get_type(
@@ -261,7 +261,7 @@ class Elements:
         if return_element_numbers:
             m = self.elm_number[m]
         elif return_indices:
-            m = np.where(m)[0]
+            m = np.flatnonzero(m)
         return m
 
     def get_triangles(self, *args, **kwargs):
@@ -490,10 +490,10 @@ class Msh:
         tr_indexes = self.elm.triangles
 
         if len(th_indexes) > 0:
-            bar[th_indexes] = np.average(self.nodes[self.elm[th_indexes]], axis=1)
+            bar[th_indexes] = np.mean(self.nodes[self.elm[th_indexes]], axis=1)
 
         if len(tr_indexes) > 0:
-            bar[tr_indexes] = np.average(self.nodes[self.elm[tr_indexes][:, :3]], axis=1)
+            bar[tr_indexes] = np.mean(self.nodes[self.elm[tr_indexes][:, :3]], axis=1)
 
         return bar
 
@@ -611,8 +611,8 @@ class Msh:
         corners = nodes[self.elm.node_number_list[triangles, :3] - 1]
         normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
         normals /= np.linalg.norm(normals, axis=1)[:, None]
-        centers = np.average(nodes[self.elm.node_number_list[tetrahedra] - 1], axis=1)
-        towards_tetrahedron = centers - np.average(corners, axis=1)
+        centers = np.mean(nodes[self.elm.node_number_list[tetrahedra] - 1], axis=1)
+        towards_tetrahedron = centers - np.mean(corners, axis=1)
         switch = triangles[np.einsum("ij, ij -> i", normals, towards_tetrahedron) > 0]
         self.elm.node_number_list[switch, :2] = self.elm.node_number_list[switch][:, [1, 0]]
 

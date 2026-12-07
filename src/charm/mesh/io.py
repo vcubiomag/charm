@@ -110,7 +110,7 @@ def read_msh(fn):
         m.elm.elm_type = np.empty(elm_nr, dtype="int32")
         m.elm.tag1 = np.empty(elm_nr, dtype="int32")
         m.elm.tag2 = np.empty(elm_nr, dtype="int32")
-        m.elm.node_number_list = -np.ones((elm_nr, 4), dtype="int32")
+        m.elm.node_number_list = np.full((elm_nr, 4), -1, dtype="int32")
         read = np.ones(elm_nr, dtype=bool)
 
         if binary:
